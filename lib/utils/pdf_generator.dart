@@ -125,8 +125,8 @@ class PdfGenerator {
   static const double _tearMm = 30.0;
 
   // Font sizes (PDF points)
-  static const double _fsShop = 20.0;
-  static const double _fsAddr = 7.5;
+  static const double _fsShop = 10.0;
+  static const double _fsAddr = 12;
   static const double _fsMeta = 7.5;
   static const double _fsItem = 8.0;
   static const double _fsSub = 7.5;
@@ -167,32 +167,38 @@ class PdfGenerator {
         pw.TextStyle(fontSize: fs, fontStyle: pw.FontStyle.italic, font: pwReg);
 
     // Pre-render Sinhala strings
-    final siShopName = await _sinhalaImg('සම්පත් පොත් හල',
+    final siShopName = await _sinhalaImg('AYUR PHARMACY & GROCERY',
         fontSizePt: _fsShop, bold: true, centered: true, widthMm: _printW);
-    final siAddr1 = await _sinhalaImg('Bus Stand, ඌරුබොක්ක',
+    final siAddr1 = await _sinhalaImg('80/01/01 Gorakapitiya',
         fontSizePt: _fsAddr,
         centered: true,
         bold: true,
         italic: true,
         widthMm: _printW);
-    final siWa = await _sinhalaImg('WhatsApp: +94 71 535 9983',
-        fontSizePt: _fsAddr, centered: true, bold: true, widthMm: _printW);
-    final siWa2 = await _sinhalaImg('Tel: +94 70 515 4300',
+        final siAddr2 = await _sinhalaImg('Piliyandala',
+        fontSizePt: _fsAddr,
+        centered: true,
+        bold: true,
+        italic: true,
+        widthMm: _printW);
+    // final siWa = await _sinhalaImg('WhatsApp: +94 71 535 9983',
+    //     fontSizePt: _fsAddr, centered: true, bold: true, widthMm: _printW);
+    final siWa2 = await _sinhalaImg('Tel: 0773154340 ,0778660678',
         fontSizePt: _fsAddr, centered: true, bold: true, widthMm: _printW);
     final siInvHdr = await _sinhalaImg('------------ INVOICE ------------',
         fontSizePt: 9, bold: true, centered: true, widthMm: _printW);
 
-    final siCustLbl = await _sinhalaImg('ගනුදෙනුකරු : ',
+    final siCustLbl = await _sinhalaImg('Customer : ',
         fontSizePt: _fsMeta, bold: true, widthMm: 20);
-    final siPayLbl = await _sinhalaImg('ගෙවීම       : ',
+    final siPayLbl = await _sinhalaImg('Pay/Method      : ',
         fontSizePt: _fsMeta, bold: true, widthMm: 20);
-    final siCash = await _sinhalaImg('මුදල්',
+    final siCash = await _sinhalaImg('Cash',
         fontSizePt: _fsMeta, bold: true, widthMm: 22);
-    final siCard = await _sinhalaImg('කාඩ් පත',
+    final siCard = await _sinhalaImg('Card',
         fontSizePt: _fsMeta, bold: true, widthMm: 26);
 
     final siItemHdr =
-        await _sinhalaImg('අයිතමය', fontSizePt: 7.5, bold: true, widthMm: 60);
+        await _sinhalaImg('Item', fontSizePt: 7.5, bold: true, widthMm: 60);
     final siAmtHdr = await _sinhalaImg('මුළු මුදල',
         fontSizePt: 7.5, bold: true, widthMm: 60);
 
@@ -285,6 +291,8 @@ class PdfGenerator {
           siC(siShopName, h: 14),
           pw.SizedBox(height: 2),
           siC(siAddr1, h: 10),
+          pw.SizedBox(height: 1),
+          siC(siAddr2, h: 10),
           pw.SizedBox(height: 1),
           siC(siWa, h: 10),
           pw.SizedBox(height: 1),
