@@ -126,8 +126,9 @@ class PdfGenerator {
 
   // Font sizes (PDF points)
   static const double _fsShop = 10.0;
-  static const double _fsAddr = 12;
-  static const double _fsMeta = 7.5;
+  static const double _fsAddr = 15;
+  static const double _fsphone = 7.5;
+  static const double _fsMeta = 8;
   static const double _fsItem = 8.0;
   static const double _fsSub = 7.5;
   static const double _fsTotal = 10.0;
@@ -175,7 +176,7 @@ class PdfGenerator {
         bold: true,
         italic: true,
         widthMm: _printW);
-        final siAddr2 = await _sinhalaImg('Piliyandala',
+    final siAddr2 = await _sinhalaImg('Piliyandala',
         fontSizePt: _fsAddr,
         centered: true,
         bold: true,
@@ -183,54 +184,52 @@ class PdfGenerator {
         widthMm: _printW);
     // final siWa = await _sinhalaImg('WhatsApp: +94 71 535 9983',
     //     fontSizePt: _fsAddr, centered: true, bold: true, widthMm: _printW);
-    final siWa2 = await _sinhalaImg('Tel: 0773154340 ,0778660678',
-        fontSizePt: _fsAddr, centered: true, bold: true, widthMm: _printW);
+    final siWa2 = await _sinhalaImg('Tel: 0773154340 / 0721154340',
+        fontSizePt: _fsphone, centered: true, bold: true, widthMm: _printW);
     final siInvHdr = await _sinhalaImg('------------ INVOICE ------------',
         fontSizePt: 9, bold: true, centered: true, widthMm: _printW);
 
     final siCustLbl = await _sinhalaImg('Customer : ',
         fontSizePt: _fsMeta, bold: true, widthMm: 20);
-    final siPayLbl = await _sinhalaImg('Pay/Method      : ',
+    final siPayLbl = await _sinhalaImg('Payment   : ',
         fontSizePt: _fsMeta, bold: true, widthMm: 20);
-    final siCash = await _sinhalaImg('Cash',
-        fontSizePt: _fsMeta, bold: true, widthMm: 22);
-    final siCard = await _sinhalaImg('Card',
-        fontSizePt: _fsMeta, bold: true, widthMm: 26);
+    final siCash =
+        await _sinhalaImg('Cash', fontSizePt: _fsMeta, bold: true, widthMm: 22);
+    final siCard =
+        await _sinhalaImg('Card', fontSizePt: _fsMeta, bold: true, widthMm: 26);
 
     final siItemHdr =
         await _sinhalaImg('Item', fontSizePt: 7.5, bold: true, widthMm: 60);
-    final siAmtHdr = await _sinhalaImg('මුළු මුදල',
-        fontSizePt: 7.5, bold: true, widthMm: 60);
+    final siAmtHdr =
+        await _sinhalaImg('Total', fontSizePt: 7.5, bold: true, widthMm: 60);
 
-    final siSubLbl = await _sinhalaImg('එකතුව  :',
+    final siSubLbl = await _sinhalaImg('Total  :',
         fontSizePt: _fsSmall, bold: true, widthMm: 36);
     final isPercent = bill.discountType == DiscountType.percent;
 
-    final String disLabelText = isPercent
-        ? 'ඔබගේ ලාභය (${bill.discount.toStringAsFixed(0)}%) :'
-        : 'ඔබගේ ලාභය :';
+    final String disLabelText = isPercent ? 'Discount :' : 'Discount :';
     final siDisLbl = await _sinhalaImg(
       disLabelText,
       fontSizePt: _fsSmall,
       bold: true,
       widthMm: 42,
     );
-    final siTotLbl = await _sinhalaImg('මුළු එකතුව',
+    final siTotLbl = await _sinhalaImg('Grand Total :',
         fontSizePt: _fsTotal, bold: true, widthMm: 38);
-    final siRecLbl = await _sinhalaImg('ලැබුණු  :',
+    final siRecLbl = await _sinhalaImg('Received  :',
         fontSizePt: _fsSmall, bold: true, italic: true, widthMm: 28);
-    final siBalLbl = await _sinhalaImg('ඉතිරිය  :',
+    final siBalLbl = await _sinhalaImg('Balance  :',
         fontSizePt: _fsSmall, bold: true, widthMm: 28);
-    final siCardNote = await _sinhalaImg('[ කාඩ් ගෙවීම ]',
+    final siCardNote = await _sinhalaImg('[ Card Payment ]',
         fontSizePt: 8, bold: true, widthMm: 38);
 
-    final siFooter1 = await _sinhalaImg('අප හා ගණුදෙණු කල ඔබට ස්තුතී!',
+    final siFooter1 = await _sinhalaImg('Thank you!',
         fontSizePt: _fsFoot,
         italic: true,
         bold: true,
         centered: true,
         widthMm: _printW);
-    final siFooter2 = await _sinhalaImg('නැවත පැමිණෙන්න.',
+    final siFooter2 = await _sinhalaImg('Come Again.',
         fontSizePt: _fsFoot,
         italic: true,
         bold: true,
@@ -238,7 +237,7 @@ class PdfGenerator {
         widthMm: _printW);
 
     // ── Barcode label (pre-rendered Sinhala) ────────────────────────────
-    final siBarcodeLabel = await _sinhalaImg('ඉන්වොයිස් නො. / Invoice No.',
+    final siBarcodeLabel = await _sinhalaImg('Invoice No.',
         fontSizePt: 6.5,
         centered: true,
         widthMm: _printW,
@@ -281,8 +280,8 @@ class PdfGenerator {
         pageH,
         marginTop: _marginV,
         marginBottom: _marginV,
-        marginLeft: _marginH,
-        marginRight: _marginH,
+        marginLeft: 2 * _mm, // Reduced from 3 mm
+        marginRight: 4 * _mm,
       ),
       build: (ctx) => pw.Column(
         crossAxisAlignment: pw.CrossAxisAlignment.start,
@@ -294,8 +293,6 @@ class PdfGenerator {
           pw.SizedBox(height: 1),
           siC(siAddr2, h: 10),
           pw.SizedBox(height: 1),
-          siC(siWa, h: 10),
-          pw.SizedBox(height: 1),
           siC(siWa2, h: 10),
           pw.SizedBox(height: 4),
           siC(siInvHdr, h: 11),
@@ -303,7 +300,7 @@ class PdfGenerator {
 
           // ── META ─────────────────────────────────────────────────
           pw.Row(
-            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
             children: [
               pw.Text('INV: ${bill.invoiceNo}', style: b(fs: _fsMeta)),
               pw.Text(dateFmt.format(bill.createdAt), style: r(fs: _fsMeta)),

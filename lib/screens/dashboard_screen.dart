@@ -151,7 +151,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       const SizedBox(width: 10),
                       const Expanded(
                         child: Text(
-                          'Sampath Book Shop',
+                          'AYUR PHARMACY & GROCERY',
                           style: TextStyle(
                             color: Colors.white,
                             fontSize: 16,
@@ -165,7 +165,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   if (!_sidebarCollapsed) ...[
                     const SizedBox(height: 4),
                     Padding(
-                      padding: const EdgeInsets.only(left: 36),
+                      padding: const EdgeInsets.only(left: 34),
                       child: Text('Point Of Sale',
                           style: TextStyle(
                               color: Colors.white.withOpacity(0.6),
@@ -609,7 +609,7 @@ class _DashboardHome extends StatelessWidget {
                               color: expiringSoon > 0
                                   ? AppTheme.danger
                                   : AppTheme.success,
-                              sub: 'Within 30 days',
+                              sub: 'Within 90 days',
                               alert: expiringSoon > 0,
                               onTap: () => onNavigate(4),
                             )),

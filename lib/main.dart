@@ -21,7 +21,7 @@ void main() async {
     await windowManager.show();
     await windowManager.focus();
     await windowManager.maximize();
-    await windowManager.setTitle('Sampath Book Shop - Urubokka');
+    await windowManager.setTitle('AYUR PHARMACY & GROCERY');
   });
 
   final prefs = await SharedPreferences.getInstance();
@@ -36,7 +36,7 @@ class PharmacyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Sampath Book Shop POS System',
+      title: 'AYUR PHARMACY & GROCERY',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.theme,
       home: isLoggedIn ? const DashboardScreen() : const LoginScreen(),

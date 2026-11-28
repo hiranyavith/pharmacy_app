@@ -17,12 +17,12 @@ class BillingService {
          FROM   bills
          WHERE  invoice_no LIKE :p0
          ORDER  BY seq DESC LIMIT 1''',
-      ['INV-$datePart-%'],
+      ['$datePart-%'],
     );
     final lastSeq = rows.isNotEmpty
         ? (int.tryParse(rows.first['seq']?.toString() ?? '0') ?? 0)
         : 0;
-    return 'INV-$datePart-${(lastSeq + 1).toString().padLeft(4, '0')}';
+    return '$datePart-${(lastSeq + 1).toString().padLeft(4, '0')}';
   }
 
   // ── Create bill from cart ─────────────────────────────────────────────────

@@ -77,7 +77,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   size: 48, color: AppTheme.primary),
             ),
             const SizedBox(height: 20),
-            const Text('Sampath Book Shop POS System',
+            const Text('Ayur Pharmacy & Grocery',
                 style: TextStyle(
                     fontSize: 22,
                     fontWeight: FontWeight.bold,
