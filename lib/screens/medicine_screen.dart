@@ -2,10 +2,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:pharmacy_app/models/stock_movement.dart';
+import '../models/category.dart';
 import '../models/medicine.dart';
+import '../services/category_service.dart';
 import '../services/medicine_service.dart';
 import '../services/barcode_scanner_service.dart';
 import '../utils/app_theme.dart';
+import 'category_manager_dialog.dart';
 import 'label_design_screen.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -109,8 +112,21 @@ class _MedicineScreenState extends State<MedicineScreen> {
 
   void _openForm([Medicine? med]) => showDialog(
         context: context,
-        builder: (_) => _MedicineForm(medicine: med, onSaved: _load),
+        builder: (_) => _MedicineForm(
+          medicine: med,
+          onSaved: () => _load(_searchCtrl.text),
+        ),
       );
+
+  Future<void> _openCategoryManager() async {
+    final result = await showDialog<CategoryManagerResult>(
+      context: context,
+      builder: (_) => const CategoryManagerDialog(),
+    );
+    if (result?.changed == true && mounted) {
+      _load(_searchCtrl.text);
+    }
+  }
 
   Future<void> _delete(Medicine m) async {
     final ok = await showDialog<bool>(
@@ -288,6 +304,12 @@ class _MedicineScreenState extends State<MedicineScreen> {
                     ),
                     onChanged: _load,
                   ),
+                ),
+
+                OutlinedButton.icon(
+                  onPressed: _openCategoryManager,
+                  icon: const Icon(Icons.category_outlined, size: 18),
+                  label: const Text('Categories'),
                 ),
 
                 ElevatedButton.icon(
@@ -676,16 +698,19 @@ class _ViewToggleBtn extends StatelessWidget {
 class _MedicineFormState extends State<_MedicineForm> {
   final _formKey = GlobalKey<FormState>();
   final _svc = MedicineService();
+  final _catSvc = CategoryService();
   final _barcodeFocus = FocusNode();
   bool _generatingBarcode = false;
 
   late TextEditingController _name,
       _drugName,
-      _cat,
       _price,
       _stock,
       _warnLimit,
       _barcode;
+  List<ProductCategory> _categories = [];
+  bool _loadingCategories = true;
+  String? _selectedCategory;
   DateTime? _expiry;
   bool _saving = false;
   bool _barcodeJustScanned = false; // visual flash feedback
@@ -702,7 +727,8 @@ class _MedicineFormState extends State<_MedicineForm> {
     final m = widget.medicine;
     _name = TextEditingController(text: m?.name ?? '');
     _drugName = TextEditingController(text: m?.drugName ?? '');
-    _cat = TextEditingController(text: m?.category ?? '');
+    final initialCat = m?.category.trim() ?? '';
+    _selectedCategory = initialCat.isEmpty ? null : initialCat;
     _price = TextEditingController(
         text: m != null && m.price > 0 ? m.price.toStringAsFixed(2) : '');
     _stock = TextEditingController(
@@ -711,6 +737,8 @@ class _MedicineFormState extends State<_MedicineForm> {
         TextEditingController(text: (m?.stockWarningLimit ?? 10).toString());
     _barcode = TextEditingController(text: m?.barcode ?? '');
     _expiry = m?.expiryDate;
+
+    _loadCategories();
 
     // When a USB scan arrives while the form is open, fill the barcode field
     // regardless of which field currently has focus.
@@ -733,12 +761,65 @@ class _MedicineFormState extends State<_MedicineForm> {
     _barcodeFocus.dispose();
     _name.dispose();
     _drugName.dispose();
-    _cat.dispose();
     _price.dispose();
     _stock.dispose();
     _warnLimit.dispose();
     _barcode.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadCategories({String? selectName}) async {
+    setState(() => _loadingCategories = true);
+    try {
+      final list = await _catSvc.getActive();
+      if (!mounted) return;
+      setState(() {
+        _categories = list;
+        if (selectName != null && selectName.isNotEmpty) {
+          _selectedCategory = selectName;
+        }
+        _loadingCategories = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loadingCategories = false);
+      showError(context, 'Failed to load categories: $e');
+    }
+  }
+
+  Future<void> _openCategoryManager() async {
+    final result = await showDialog<CategoryManagerResult>(
+      context: context,
+      builder: (_) => const CategoryManagerDialog(selectOnAdd: true),
+    );
+    if (!mounted || result == null) return;
+
+    var nextSelection = _selectedCategory;
+    if (nextSelection != null && result.renamedNames.isNotEmpty) {
+      while (result.renamedNames.containsKey(nextSelection)) {
+        nextSelection = result.renamedNames[nextSelection];
+      }
+    }
+    if (result.selectedName != null && result.selectedName!.isNotEmpty) {
+      nextSelection = result.selectedName;
+    }
+
+    await _loadCategories(selectName: nextSelection);
+    if (!mounted) return;
+
+    if (nextSelection != null &&
+        !_categories.any((c) => c.name == nextSelection) &&
+        result.changed) {
+      // Clear selection if the previously selected category was removed or deactivated
+      // unless we are editing an existing product that still holds that legacy value.
+      if (widget.medicine == null || widget.medicine!.category.trim() != nextSelection) {
+        setState(() => _selectedCategory = null);
+      }
+    }
+
+    if (result.changed) {
+      widget.onSaved();
+    }
   }
 
   Future<void> _save() async {
@@ -748,7 +829,7 @@ class _MedicineFormState extends State<_MedicineForm> {
       id: widget.medicine?.id,
       name: _name.text.trim(),
       drugName: _drugName.text.trim(),
-      category: _cat.text.trim(),
+      category: (_selectedCategory ?? '').trim(),
       price: double.tryParse(_price.text) ?? 0,
       stock: int.tryParse(_stock.text) ?? 0,
       stockWarningLimit: int.tryParse(_warnLimit.text) ?? 10,
@@ -803,6 +884,94 @@ class _MedicineFormState extends State<_MedicineForm> {
     }
   }
 
+  Widget _buildCategoryField() {
+    final hasLegacyValue = _selectedCategory != null &&
+        _selectedCategory!.isNotEmpty &&
+        !_categories.any((c) => c.name == _selectedCategory);
+
+    final items = <DropdownMenuItem<String>>[
+      if (hasLegacyValue)
+        DropdownMenuItem<String>(
+          value: _selectedCategory,
+          child: Text(
+            '$_selectedCategory (inactive)',
+            style: const TextStyle(color: AppTheme.textSub),
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      ..._categories.map(
+        (c) => DropdownMenuItem<String>(
+          value: c.name,
+          child: Text(c.name, overflow: TextOverflow.ellipsis),
+        ),
+      ),
+    ];
+
+    final currentValue =
+        (_selectedCategory != null && _selectedCategory!.isNotEmpty)
+            ? _selectedCategory
+            : null;
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: _loadingCategories
+              ? const InputDecorator(
+                  decoration: InputDecoration(
+                    labelText: 'Category',
+                    prefixIcon: Icon(Icons.category_outlined, size: 18),
+                  ),
+                  child: Row(children: [
+                    SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    SizedBox(width: 8),
+                    Text('Loading categories…',
+                        style: TextStyle(color: AppTheme.textSub)),
+                  ]),
+                )
+              : DropdownButtonFormField<String>(
+                  key: ValueKey('cat_dropdown_$currentValue'),
+                  initialValue: currentValue,
+                  isExpanded: true,
+                  decoration: InputDecoration(
+                    labelText: 'Category',
+                    prefixIcon: const Icon(Icons.category_outlined, size: 18),
+                    hintText: items.isEmpty
+                        ? 'No active categories'
+                        : 'Select category',
+                    suffixIcon: currentValue != null
+                        ? IconButton(
+                            icon: const Icon(Icons.clear, size: 16),
+                            tooltip: 'Clear category',
+                            onPressed: () =>
+                                setState(() => _selectedCategory = null),
+                          )
+                        : null,
+                  ),
+                  items: items,
+                  onChanged: (v) => setState(() => _selectedCategory = v),
+                ),
+        ),
+        const SizedBox(width: 8),
+        SizedBox(
+          height: 48,
+          child: OutlinedButton.icon(
+            onPressed: _openCategoryManager,
+            icon: const Icon(Icons.tune, size: 16),
+            label: const Text('Manage'),
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isEdit = widget.medicine != null;
@@ -841,13 +1010,7 @@ class _MedicineFormState extends State<_MedicineForm> {
               const SizedBox(height: 12),
 
               // Category
-              TextFormField(
-                controller: _cat,
-                decoration: const InputDecoration(
-                  labelText: 'Category',
-                  prefixIcon: Icon(Icons.category_outlined, size: 18),
-                ),
-              ),
+              _buildCategoryField(),
               const SizedBox(height: 12),
 
               // ── Barcode field ────────────────────────────────────────
