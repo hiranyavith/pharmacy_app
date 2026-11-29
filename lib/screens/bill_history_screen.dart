@@ -57,6 +57,7 @@ class _BillHistoryScreenState extends State<BillHistoryScreen> {
               billId: e.billId,
               medicineId: e.medicineId,
               medName: e.medName,
+              drugName: e.drugName,
               quantity: e.quantity,
               unitPrice: e.unitPrice,
               mrp: e.mrp,
@@ -235,10 +236,21 @@ class _BillHistoryScreenState extends State<BillHistoryScreen> {
                                       CrossAxisAlignment.center,
                                   children: [
                                     Expanded(
-                                      child: Text(item.medName,
-                                          style: const TextStyle(
-                                              fontWeight: FontWeight.w500,
-                                              fontSize: 13)),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(item.medName,
+                                              style: const TextStyle(
+                                                  fontWeight: FontWeight.w500,
+                                                  fontSize: 13)),
+                                          if (item.drugName.isNotEmpty)
+                                            Text(item.drugName,
+                                                style: const TextStyle(
+                                                    fontSize: 11,
+                                                    color: AppTheme.textSub)),
+                                        ],
+                                      ),
                                     ),
 
                                     // Stepper
@@ -704,7 +716,14 @@ class _BillHistoryScreenState extends State<BillHistoryScreen> {
                             ),
                             child: const Row(children: [
                               Expanded(
-                                  child: Text('Product',
+                                  flex: 2,
+                                  child: Text('Brand Name',
+                                      style: TextStyle(
+                                          fontWeight:
+                                              FontWeight.w600))),
+                              Expanded(
+                                  flex: 2,
+                                  child: Text('Drug Name',
                                       style: TextStyle(
                                           fontWeight:
                                               FontWeight.w600))),
@@ -741,7 +760,20 @@ class _BillHistoryScreenState extends State<BillHistoryScreen> {
                                                 Colors.grey[200]!))),
                                 child: Row(children: [
                                   Expanded(
-                                      child: Text(item.medName)),
+                                      flex: 2,
+                                      child: Text(item.medName,
+                                          style: const TextStyle(
+                                              fontWeight: FontWeight.w500))),
+                                  Expanded(
+                                      flex: 2,
+                                      child: Text(
+                                          item.drugName.isEmpty
+                                              ? '—'
+                                              : item.drugName,
+                                          style: TextStyle(
+                                              color: item.drugName.isEmpty
+                                                  ? AppTheme.textSub
+                                                  : AppTheme.textMain))),
                                   SizedBox(
                                       width: 60,
                                       child: Text('${item.quantity}',

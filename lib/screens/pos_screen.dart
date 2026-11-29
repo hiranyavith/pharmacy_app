@@ -366,7 +366,8 @@ class _POSScreenState extends State<POSScreen> {
                         ),
                       ],
                     ]),
-                    subtitle: Text('${m.category}  ·  Stock: ${m.stock}',
+                    subtitle: Text(
+                        '${m.drugName.isNotEmpty ? '${m.drugName}  ·  ' : ''}${m.category}  ·  Stock: ${m.stock}',
                         style: const TextStyle(fontSize: 11)),
                     trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                       Text('Rs. ${fmt.format(m.price)}',
@@ -490,6 +491,11 @@ class _POSScreenState extends State<POSScreen> {
                                           style: const TextStyle(
                                               fontWeight: FontWeight.w600,
                                               fontSize: 13)),
+                                      if (item.medicine.drugName.isNotEmpty)
+                                        Text(item.medicine.drugName,
+                                            style: const TextStyle(
+                                                color: AppTheme.textSub,
+                                                fontSize: 11)),
                                       if (item.medicine.id != null &&
                                           item.medicine.id! < 0) ...[
                                         const SizedBox(height: 2),
@@ -1341,6 +1347,11 @@ class _BillPreviewDialog extends StatelessWidget {
                                 children: [
                               Text(item.medName,
                                   style: const TextStyle(fontSize: 13)),
+                              if (item.drugName.isNotEmpty)
+                                Text(item.drugName,
+                                    style: const TextStyle(
+                                        fontSize: 11,
+                                        color: AppTheme.textSub)),
                               if (isCustomPrice)
                                 Text('MRP: Rs. ${fmt.format(item.mrp)}',
                                     style: const TextStyle(

@@ -73,12 +73,13 @@ class BillingService {
       final isCustom = item.medicine.id == null || item.medicine.id! < 0;
       await _db.execute(
         '''INSERT INTO bill_items
-             (bill_id,medicine_id,med_name,quantity,unit_price,line_total,mrp)
-           VALUES (:p0,:p1,:p2,:p3,:p4,:p5,:p6)''',
+             (bill_id,medicine_id,med_name,drug_name,quantity,unit_price,line_total,mrp)
+           VALUES (:p0,:p1,:p2,:p3,:p4,:p5,:p6,:p7)''',
         [
           billId,
           isCustom ? null : item.medicine.id,
           item.medicine.name,
+          item.medicine.drugName.isEmpty ? null : item.medicine.drugName,
           item.quantity,
           unitPrice,
           lineTotal,
@@ -109,6 +110,7 @@ class BillingService {
           billId: billId,
           medicineId: isCustom ? null : c.medicine.id,
           medName: c.medicine.name,
+          drugName: c.medicine.drugName,
           quantity: c.quantity,
           unitPrice: c.effectivePrice,
           mrp: c.medicine.price,
@@ -212,12 +214,13 @@ class BillingService {
     for (final item in bill.items) {
       await _db.execute(
         '''INSERT INTO bill_items
-             (bill_id,medicine_id,med_name,quantity,unit_price,line_total,mrp)
-           VALUES (:p0,:p1,:p2,:p3,:p4,:p5,:p6)''',
+             (bill_id,medicine_id,med_name,drug_name,quantity,unit_price,line_total,mrp)
+           VALUES (:p0,:p1,:p2,:p3,:p4,:p5,:p6,:p7)''',
         [
           bill.id,
           item.medicineId, // NULL for custom items — column must allow NULL
           item.medName,
+          item.drugName.isEmpty ? null : item.drugName,
           item.quantity,
           item.unitPrice,
           item.lineTotal,

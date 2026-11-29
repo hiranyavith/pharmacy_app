@@ -2,6 +2,7 @@
 class Medicine {
   final int? id;
   final String name;
+  final String drugName;
   final String category;
   final double price;
   final int stock;
@@ -12,6 +13,7 @@ class Medicine {
   Medicine({
     this.id,
     required this.name,
+    this.drugName = '',
     required this.category,
     required this.price,
     required this.stock,
@@ -24,6 +26,7 @@ class Medicine {
   factory Medicine.fromMap(Map<String, dynamic> m) => Medicine(
       id: int.tryParse(m['id']?.toString() ?? ''),
       name: m['name'] ?? '',
+      drugName: m['drug_name']?.toString() ?? '',
       category: m['category'] ?? '',
       price: double.tryParse(m['price']?.toString() ?? '0') ?? 0,
       stock: int.tryParse(m['stock']?.toString() ?? '0') ?? 0,
@@ -37,6 +40,7 @@ class Medicine {
 
   Map<String, dynamic> toMap() => {
         'name': name,
+        'drug_name': drugName,
         'category': category,
         'price': price,
         'stock': stock,

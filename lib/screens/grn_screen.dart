@@ -1375,7 +1375,11 @@ class _GRNLineItem {
             items: medicines
                 .map((m) => DropdownMenuItem(
                       value: m,
-                      child: Text(m.name, style: const TextStyle(fontSize: 13)),
+                      child: Text(
+                          m.drugName.isNotEmpty
+                              ? '${m.name} (${m.drugName})'
+                              : m.name,
+                          style: const TextStyle(fontSize: 13)),
                     ))
                 .toList(),
             onChanged: (m) {

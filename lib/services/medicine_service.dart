@@ -16,15 +16,16 @@ class MedicineService {
     return rows.map(Medicine.fromMap).toList();
   }
 
-  // ── Search by name, category, OR barcode ─────────────────────────────────
+  // ── Search by brand name, drug name, category, OR barcode ────────────────
   Future<List<Medicine>> search(String q) async {
     final rows = await _db.query(
       '''SELECT * FROM medicines
-         WHERE name     LIKE :p0
-            OR category LIKE :p1
-            OR barcode  LIKE :p2
+         WHERE name      LIKE :p0
+            OR drug_name LIKE :p1
+            OR category  LIKE :p2
+            OR barcode   LIKE :p3
          ORDER BY name''',
-      ['%$q%', '%$q%', '%$q%'],
+      ['%$q%', '%$q%', '%$q%', '%$q%'],
     );
     return rows.map(Medicine.fromMap).toList();
   }
@@ -66,10 +67,11 @@ class MedicineService {
   Future<void> add(Medicine m) async {
     await _db.execute(
       '''INSERT INTO medicines
-           (name, category, price, stock, stock_warning_limit, barcode, expiry_date)
-         VALUES (:p0, :p1, :p2, :p3, :p4, :p5, :p6)''',
+           (name, drug_name, category, price, stock, stock_warning_limit, barcode, expiry_date)
+         VALUES (:p0, :p1, :p2, :p3, :p4, :p5, :p6, :p7)''',
       [
         m.name,
+        m.drugName.isEmpty ? null : m.drugName,
         m.category,
         m.price,
         m.stock,
@@ -85,15 +87,17 @@ class MedicineService {
     await _db.execute(
       '''UPDATE medicines
          SET name               = :p0,
-             category           = :p1,
-             price              = :p2,
-             stock              = :p3,
-             stock_warning_limit= :p4,
-             barcode            = :p5,
-             expiry_date        = :p6
-         WHERE id               = :p7''',
+             drug_name          = :p1,
+             category           = :p2,
+             price              = :p3,
+             stock              = :p4,
+             stock_warning_limit= :p5,
+             barcode            = :p6,
+             expiry_date        = :p7
+         WHERE id               = :p8''',
       [
         m.name,
+        m.drugName.isEmpty ? null : m.drugName,
         m.category,
         m.price,
         m.stock,
@@ -202,11 +206,12 @@ class MedicineService {
     final rows = await _db.query(
       '''SELECT * FROM medicines
          WHERE is_active = 0
-           AND (name     LIKE :p0
-            OR category LIKE :p1
-            OR barcode  LIKE :p2)
+           AND (name      LIKE :p0
+            OR drug_name  LIKE :p1
+            OR category   LIKE :p2
+            OR barcode    LIKE :p3)
          ORDER BY name''',
-      ['%$q%', '%$q%', '%$q%'],
+      ['%$q%', '%$q%', '%$q%', '%$q%'],
     );
     return rows.map(Medicine.fromMap).toList();
   }

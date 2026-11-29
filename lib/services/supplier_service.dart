@@ -158,7 +158,7 @@ class SupplierService {
 
   Future<void> createGRN(GRN grn) async {
     // Insert header
-    final grnId = await _db.execute(
+    final res = await _db.execute(
       '''INSERT INTO grn
            (grn_number, invoice_number, supplier_id, supplier_name,
             supply_date, received_at, status)
@@ -169,10 +169,11 @@ class SupplierService {
         grn.supplierId,
         grn.supplierName,
         grn.supplyDate.toIso8601String().split('T').first,
-        grn.receivedAt.toIso8601String(),
+        grn.receivedAt.toIso8601String().replaceFirst('T', ' ').split('.').first,
         grn.status,
       ],
     );
+    final grnId = res.lastInsertID.toInt();
     // Insert items and update stock
     for (final item in grn.items) {
       await _db.execute(

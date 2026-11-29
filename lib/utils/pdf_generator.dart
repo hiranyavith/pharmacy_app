@@ -247,8 +247,11 @@ class PdfGenerator {
     // ── Page height ──────────────────────────────────────────────────────
     final customItemCount =
         bill.items.where((i) => i.unitPrice != i.mrp && i.mrp > 0).length;
-    final itemsH =
-        bill.items.length * _hItemBase + customItemCount * (3.5 * _mm);
+    final drugNameCount =
+        bill.items.where((i) => i.drugName.trim().isNotEmpty).length;
+    final itemsH = bill.items.length * _hItemBase +
+        customItemCount * (3.5 * _mm) +
+        drugNameCount * (3.5 * _mm);
     final extraH = (bill.discount > 0 ? 5 * _mm : 0.0) +
         (!isCard && bill.given > 0 ? 10 * _mm : 0.0) +
         (isCard ? 6 * _mm : 0.0) +
@@ -333,12 +336,18 @@ class PdfGenerator {
           // ── LINE ITEMS ────────────────────────────────────────────
           ...bill.items.map((item) {
             final isCustom = item.unitPrice != item.mrp && item.mrp > 0;
+            final hasDrug = item.drugName.trim().isNotEmpty;
             return pw.Padding(
               padding: const pw.EdgeInsets.symmetric(vertical: 1.0),
               child: pw.Column(
                 crossAxisAlignment: pw.CrossAxisAlignment.start,
                 children: [
                   pw.Text(item.medName.toUpperCase(), style: b(fs: _fsItem)),
+                  if (hasDrug)
+                    pw.Text(
+                      '  ${item.drugName}',
+                      style: it(fs: _fsSmall),
+                    ),
                   pw.Row(
                     crossAxisAlignment: pw.CrossAxisAlignment.start,
                     children: [

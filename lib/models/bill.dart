@@ -22,6 +22,7 @@ class BillItem {
   final int billId;
   final int? medicineId;
   final String medName;
+  final String drugName;
   int quantity;
   final double
       unitPrice; // the ACTUAL price used (may differ from medicine.price)
@@ -34,6 +35,7 @@ class BillItem {
     required this.billId,
     required this.medicineId,
     required this.medName,
+    this.drugName = '',
     required this.quantity,
     required this.unitPrice,
     this.mrp = 0,
@@ -46,6 +48,7 @@ class BillItem {
             ? null
             : int.tryParse(m['medicine_id'].toString()),
         medName: m['med_name'] ?? '',
+        drugName: m['drug_name']?.toString() ?? '',
         quantity: int.tryParse(m['quantity']?.toString() ?? '0') ?? 0,
         unitPrice: double.tryParse(m['unit_price']?.toString() ?? '0') ?? 0,
         mrp: double.tryParse(m['mrp']?.toString() ?? '0') ?? 0,
@@ -56,6 +59,7 @@ class BillItem {
         billId: billId,
         medicineId: medicineId,
         medName: medName,
+        drugName: drugName,
         quantity: quantity ?? this.quantity,
         unitPrice: unitPrice ?? this.unitPrice,
         mrp: mrp,

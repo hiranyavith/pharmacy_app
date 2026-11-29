@@ -1,0 +1,816 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SOFTWARE INVOICE — INV-2026-001</title>
+  <style>
+    :root {
+      --navy: #0F294A;
+      --teal: #0D9488;
+      --teal-bg: #F0FDFA;
+      --slate: #334155;
+      --muted: #64748B;
+      --light: #F8FAFC;
+      --border: #CBD5E1;
+      --paid-bg: #DCFCE7;
+      --paid-fg: #166534;
+      --unpaid-bg: #FEF3C7;
+      --unpaid-fg: #92400E;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: "Segoe UI", "Calibri", Arial, sans-serif;
+      background: #E2E8F0;
+      color: var(--slate);
+      font-size: 12.5px;
+      line-height: 1.45;
+      padding: 20px 12px;
+    }
+
+    /* Toolbar (hidden when printing) */
+    .toolbar {
+      max-width: 210mm;
+      margin: 0 auto 12px auto;
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      box-shadow: 0 2px 6px rgba(15, 41, 74, 0.08);
+    }
+
+    .toolbar-info {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .toolbar-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .btn {
+      border: 1px solid var(--border);
+      background: #FFFFFF;
+      color: var(--navy);
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn:hover {
+      background: var(--light);
+    }
+
+    .btn-primary {
+      background: var(--navy);
+      color: #FFFFFF;
+      border-color: var(--navy);
+    }
+
+    .btn-primary:hover {
+      background: #163A66;
+    }
+
+    .btn-teal {
+      background: var(--teal);
+      color: #FFFFFF;
+      border-color: var(--teal);
+    }
+
+    .btn-teal:hover {
+      background: #0B7A70;
+    }
+
+    /* A4 Sheet */
+    .page {
+      width: 210mm;
+      min-height: 297mm;
+      max-height: 297mm;
+      margin: 0 auto;
+      background: #FFFFFF;
+      box-shadow: 0 6px 24px rgba(15, 41, 74, 0.12);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .top-bar {
+      height: 8mm;
+      background: var(--navy);
+      border-bottom: 1.5mm solid var(--teal);
+    }
+
+    .sheet-body {
+      padding: 10mm 14mm 9mm 14mm;
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      justify-content: space-between;
+    }
+
+    /* Editable fields */
+    [contenteditable="true"] {
+      outline: none;
+      border-radius: 3px;
+      transition: background 0.15s ease;
+    }
+
+    [contenteditable="true"]:hover,
+    [contenteditable="true"]:focus {
+      background: #EFF6FF;
+      box-shadow: 0 0 0 1px #93C5FD;
+    }
+
+    .date-input {
+      border: none;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--navy);
+      background: transparent;
+      text-align: right;
+      cursor: pointer;
+    }
+
+    /* Header */
+    .inv-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      border-bottom: 1.5px solid var(--teal);
+      padding-bottom: 10px;
+      margin-bottom: 12px;
+    }
+
+    .provider-block {
+      max-width: 58%;
+    }
+
+    .provider-name {
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--navy);
+      margin-bottom: 3px;
+    }
+
+    .provider-meta {
+      font-size: 11.5px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    .title-block {
+      text-align: right;
+    }
+
+    .inv-title {
+      font-size: 22px;
+      font-weight: 800;
+      letter-spacing: 0.6px;
+      color: var(--navy);
+    }
+
+    .status-badge {
+      display: inline-block;
+      margin-top: 6px;
+      padding: 3px 12px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.8px;
+      cursor: pointer;
+      user-select: none;
+      border: 1px solid transparent;
+    }
+
+    .status-unpaid {
+      background: var(--unpaid-bg);
+      color: var(--unpaid-fg);
+      border-color: #F59E0B;
+    }
+
+    .status-paid {
+      background: var(--paid-bg);
+      color: var(--paid-fg);
+      border-color: #22C55E;
+    }
+
+    /* Bill To & Invoice Meta */
+    .two-col {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 14px;
+      margin-bottom: 12px;
+    }
+
+    .card {
+      background: var(--light);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 9px 12px;
+    }
+
+    .card-label {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.7px;
+      color: var(--teal);
+      margin-bottom: 4px;
+    }
+
+    .cust-name {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--navy);
+      margin-bottom: 2px;
+    }
+
+    .meta-table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+
+    .meta-table td {
+      padding: 2.5px 0;
+      font-size: 11.5px;
+    }
+
+    .meta-table td:first-child {
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .meta-table td:last-child {
+      text-align: right;
+      color: var(--navy);
+      font-weight: 700;
+    }
+
+    /* Items Table */
+    .items-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 10px;
+    }
+
+    .items-table th {
+      background: var(--navy);
+      color: #FFFFFF;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+      padding: 7px 9px;
+      text-align: left;
+      border: 1px solid var(--navy);
+    }
+
+    .items-table th.num,
+    .items-table td.num {
+      text-align: right;
+    }
+
+    .items-table th.center,
+    .items-table td.center {
+      text-align: center;
+    }
+
+    .items-table td {
+      padding: 8px 9px;
+      border: 1px solid var(--border);
+      font-size: 12px;
+      vertical-align: middle;
+    }
+
+    .items-table tbody tr:nth-child(even) {
+      background: var(--light);
+    }
+
+    .num-input {
+      width: 100%;
+      border: none;
+      background: transparent;
+      font-family: inherit;
+      font-size: 12px;
+      color: var(--slate);
+      text-align: right;
+    }
+
+    .qty-input {
+      text-align: center;
+      font-weight: 600;
+    }
+
+    .row-del {
+      border: none;
+      background: transparent;
+      color: #DC2626;
+      font-weight: 700;
+      cursor: pointer;
+      font-size: 13px;
+      padding: 0 4px;
+    }
+
+    /* Summary + Words */
+    .totals-wrap {
+      display: grid;
+      grid-template-columns: 1.25fr 0.75fr;
+      gap: 14px;
+      align-items: start;
+      margin-bottom: 12px;
+    }
+
+    .words-box {
+      background: var(--teal-bg);
+      border: 1px solid var(--border);
+      border-left: 3.5px solid var(--teal);
+      border-radius: 4px;
+      padding: 8px 11px;
+    }
+
+    .words-label {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: var(--teal);
+      margin-bottom: 2px;
+    }
+
+    .words-val {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--navy);
+    }
+
+    .totals-table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+
+    .totals-table td {
+      padding: 5px 9px;
+      font-size: 12px;
+      border: 1px solid var(--border);
+    }
+
+    .totals-table td:first-child {
+      color: var(--muted);
+      font-weight: 600;
+      background: var(--light);
+    }
+
+    .totals-table td:last-child {
+      text-align: right;
+      font-weight: 700;
+      color: var(--navy);
+    }
+
+    .grand-row td {
+      background: var(--navy) !important;
+      color: #FFFFFF !important;
+      font-size: 13.5px !important;
+      font-weight: 800 !important;
+      padding: 7px 9px !important;
+      border-color: var(--navy) !important;
+    }
+
+    /* Bank Details */
+    .bank-box {
+      border: 1px solid var(--border);
+      border-top: 2.5px solid var(--teal);
+      border-radius: 6px;
+      background: var(--light);
+      padding: 9px 12px;
+      margin-bottom: 11px;
+    }
+
+    .section-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: var(--navy);
+      margin-bottom: 6px;
+    }
+
+    .bank-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 4px 18px;
+      font-size: 11.5px;
+    }
+
+    .bank-row {
+      display: flex;
+      justify-content: space-between;
+      border-bottom: 1px dashed #E2E8F0;
+      padding: 2px 0;
+      gap: 8px;
+    }
+
+    .bank-k {
+      color: var(--muted);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .bank-v {
+      color: var(--navy);
+      font-weight: 600;
+      text-align: right;
+    }
+
+    /* Terms */
+    .terms-box {
+      margin-bottom: 12px;
+    }
+
+    .terms-list {
+      padding-left: 16px;
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    /* Signatures */
+    .sig-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 24px;
+      margin-bottom: 10px;
+    }
+
+    .sig-box {
+      border-top: 1px solid var(--border);
+      padding-top: 6px;
+      font-size: 11px;
+    }
+
+    .sig-line {
+      height: 22px;
+      border-bottom: 1px dashed #94A3B8;
+      margin-bottom: 4px;
+    }
+
+    .sig-title {
+      font-weight: 700;
+      color: var(--navy);
+    }
+
+    /* Footer */
+    .inv-footer {
+      border-top: 1.5px solid var(--teal);
+      padding-top: 7px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+
+    .thank-you {
+      font-weight: 700;
+      color: var(--teal);
+      font-size: 11.5px;
+    }
+
+    @page {
+      size: A4 portrait;
+      margin: 0;
+    }
+
+    @media print {
+      body {
+        background: #FFFFFF;
+        padding: 0;
+      }
+      .no-print {
+        display: none !important;
+      }
+      .page {
+        box-shadow: none;
+        width: 210mm;
+        height: 297mm;
+        margin: 0;
+      }
+      [contenteditable="true"]:hover,
+      [contenteditable="true"]:focus {
+        background: transparent;
+        box-shadow: none;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Interactive Toolbar -->
+  <div class="toolbar no-print">
+    <div class="toolbar-info">
+      Click any highlighted text to edit • Toggle <strong>PAID / UNPAID</strong> • Edit Qty/Price for automatic LKR calculation
+    </div>
+    <div class="toolbar-actions">
+      <button class="btn" type="button" onclick="toggleStatus()">Toggle PAID / UNPAID</button>
+      <button class="btn" type="button" onclick="addRow()">+ Add Line Item</button>
+      <button class="btn btn-primary" type="button" onclick="window.print()">Print / Save PDF</button>
+    </div>
+  </div>
+
+  <!-- A4 Invoice Page -->
+  <div class="page">
+    <div class="top-bar"></div>
+    <div class="sheet-body">
+      <div>
+        <!-- Header -->
+        <div class="inv-header">
+          <div class="provider-block">
+            <div class="provider-name" contenteditable="true">[MY NAME / BUSINESS NAME]</div>
+            <div class="provider-meta">
+              <div contenteditable="true">[BUSINESS ADDRESS LINE 1, CITY]</div>
+              <div>Tel: <span contenteditable="true">[PHONE NUMBER]</span> &nbsp;|&nbsp; Email: <span contenteditable="true">[EMAIL ADDRESS]</span></div>
+            </div>
+          </div>
+          <div class="title-block">
+            <div class="inv-title">SOFTWARE INVOICE</div>
+            <div id="statusBadge" class="status-badge status-unpaid" onclick="toggleStatus()" title="Click to toggle status">STATUS: UNPAID</div>
+          </div>
+        </div>
+
+        <!-- Bill To & Invoice Metadata -->
+        <div class="two-col">
+          <div class="card">
+            <div class="card-label">Bill To (Customer)</div>
+            <div class="cust-name" contenteditable="true">[PHARMACY NAME]</div>
+            <div style="font-size:11.5px; color:var(--muted); line-height:1.45;">
+              <div contenteditable="true">[PHARMACY ADDRESS]</div>
+              <div>Attn: <span contenteditable="true">[CONTACT PERSON]</span></div>
+              <div>Tel: <span contenteditable="true">[CUSTOMER PHONE / EMAIL]</span></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-label">Invoice Details</div>
+            <table class="meta-table">
+              <tr>
+                <td>Invoice Number:</td>
+                <td><span id="invNo" contenteditable="true" oninput="syncRef()">INV-2026-001</span></td>
+              </tr>
+              <tr>
+                <td>Invoice Date:</td>
+                <td><input id="invDate" class="date-input" type="date" /></td>
+              </tr>
+              <tr>
+                <td>Payment Due Date:</td>
+                <td><input id="dueDate" class="date-input" type="date" /></td>
+              </tr>
+              <tr>
+                <td>Currency:</td>
+                <td>Sri Lankan Rupees (LKR)</td>
+              </tr>
+            </table>
+          </div>
+        </div>
+
+        <!-- Line Items -->
+        <table class="items-table" id="itemsTable">
+          <thead>
+            <tr>
+              <th style="width: 50%;">Description</th>
+              <th class="center" style="width: 12%;">Quantity</th>
+              <th class="num" style="width: 18%;">Unit Price (LKR)</th>
+              <th class="num" style="width: 16%;">Total (LKR)</th>
+              <th class="center no-print" style="width: 4%;"></th>
+            </tr>
+          </thead>
+          <tbody id="itemsBody">
+            <tr>
+              <td contenteditable="true">Pharmacy POS Software – Development / Delivery</td>
+              <td class="center"><input class="num-input qty-input" type="number" min="1" step="1" value="1" oninput="recalc()" /></td>
+              <td class="num"><input class="num-input price-input" type="number" min="0" step="0.01" value="15000.00" oninput="recalc()" /></td>
+              <td class="num line-total">LKR 15,000.00</td>
+              <td class="center no-print"><button class="row-del" type="button" onclick="removeRow(this)" title="Remove row">×</button></td>
+            </tr>
+          </tbody>
+        </table>
+
+        <!-- Amount in Words & Totals -->
+        <div class="totals-wrap">
+          <div class="words-box">
+            <div class="words-label">Amount in Words</div>
+            <div class="words-val" id="amountWords" contenteditable="true">Sri Lankan Rupees Fifteen Thousand Only.</div>
+          </div>
+          <table class="totals-table">
+            <tr>
+              <td>Subtotal</td>
+              <td id="subTotalCell">LKR 15,000.00</td>
+            </tr>
+            <tr class="grand-row">
+              <td>GRAND TOTAL</td>
+              <td id="grandTotalCell">LKR 15,000.00</td>
+            </tr>
+          </table>
+        </div>
+
+        <!-- Bank Details -->
+        <div class="bank-box">
+          <div class="section-title">Bank Transfer Details</div>
+          <div class="bank-grid">
+            <div class="bank-row">
+              <span class="bank-k">Account Holder Name:</span>
+              <span class="bank-v" contenteditable="true">[ACCOUNT HOLDER NAME]</span>
+            </div>
+            <div class="bank-row">
+              <span class="bank-k">Bank Name:</span>
+              <span class="bank-v" contenteditable="true">[BANK NAME]</span>
+            </div>
+            <div class="bank-row">
+              <span class="bank-k">Branch:</span>
+              <span class="bank-v" contenteditable="true">[BRANCH]</span>
+            </div>
+            <div class="bank-row">
+              <span class="bank-k">Account Number:</span>
+              <span class="bank-v" contenteditable="true">[ACCOUNT NUMBER]</span>
+            </div>
+            <div class="bank-row">
+              <span class="bank-k">Account Type:</span>
+              <span class="bank-v" contenteditable="true">[SAVINGS / CURRENT]</span>
+            </div>
+            <div class="bank-row">
+              <span class="bank-k">Payment Reference:</span>
+              <span class="bank-v" id="payRef" contenteditable="true">INV-2026-001</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Terms & Conditions -->
+        <div class="terms-box">
+          <div class="section-title">Payment Terms &amp; Conditions</div>
+          <ol class="terms-list" contenteditable="true">
+            <li>Please quote the Invoice Number (<span id="termsRef">INV-2026-001</span>) as the payment reference when transferring funds.</li>
+            <li>Payment is due on or before the Payment Due Date stated above via bank transfer or agreed payment method.</li>
+            <li>Software warranty and technical support apply strictly as specified in the accompanying Warranty &amp; Technical Support Agreement.</li>
+          </ol>
+        </div>
+      </div>
+
+      <!-- Signatures & Footer -->
+      <div>
+        <div class="sig-grid">
+          <div class="sig-box">
+            <div class="sig-line"></div>
+            <div class="sig-title">Authorized Signature (Service Provider)</div>
+            <div style="color:var(--muted);">Name: <span contenteditable="true">[MY NAME / BUSINESS NAME]</span> &nbsp;|&nbsp; Date: <span contenteditable="true">[DATE]</span></div>
+          </div>
+          <div class="sig-box">
+            <div class="sig-line"></div>
+            <div class="sig-title">Customer / Pharmacy Acknowledgement</div>
+            <div style="color:var(--muted);">Name: <span contenteditable="true">[CUSTOMER NAME]</span> &nbsp;|&nbsp; Date: <span contenteditable="true">[DATE]</span></div>
+          </div>
+        </div>
+
+        <div class="inv-footer">
+          <div>
+            Contact: <span contenteditable="true">[PHONE NUMBER]</span> &nbsp;|&nbsp;
+            <span contenteditable="true">[EMAIL ADDRESS]</span> &nbsp;|&nbsp;
+            <span contenteditable="true">[BUSINESS ADDRESS]</span>
+          </div>
+          <div class="thank-you">Thank you for your business!</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function fmtLKR(val) {
+      return "LKR " + Number(val).toLocaleString("en-US", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      });
+    }
+
+    function numberToWordsInt(n) {
+      if (n === 0) return "Zero";
+      const ones = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",
+        "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"];
+      const tens = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
+      function convertBelow1000(num) {
+        let str = "";
+        if (num >= 100) {
+          str += ones[Math.floor(num / 100)] + " Hundred ";
+          num %= 100;
+        }
+        if (num >= 20) {
+          str += tens[Math.floor(num / 10)] + " ";
+          num %= 10;
+        }
+        if (num > 0) str += ones[num] + " ";
+        return str.trim();
+      }
+      const scales = ["", "Thousand", "Million", "Billion"];
+      let res = "";
+      let scaleIdx = 0;
+      while (n > 0) {
+        const chunk = n % 1000;
+        if (chunk > 0) {
+          const part = convertBelow1000(chunk);
+          res = (part + (scales[scaleIdx] ? " " + scales[scaleIdx] : "") + " " + res).trim();
+        }
+        n = Math.floor(n / 1000);
+        scaleIdx++;
+      }
+      return res.trim();
+    }
+
+    function amountToLKRWords(amount) {
+      const whole = Math.floor(amount);
+      const cents = Math.round((amount - whole) * 100);
+      let text = "Sri Lankan Rupees " + numberToWordsInt(whole);
+      if (cents > 0) {
+        text += " and " + numberToWordsInt(cents) + " Cents";
+      }
+      return text + " Only.";
+    }
+
+    function recalc() {
+      const rows = document.querySelectorAll("#itemsBody tr");
+      let subtotal = 0;
+      rows.forEach((tr) => {
+        const qty = parseFloat(tr.querySelector(".qty-input")?.value || "0") || 0;
+        const price = parseFloat(tr.querySelector(".price-input")?.value || "0") || 0;
+        const total = qty * price;
+        subtotal += total;
+        const cell = tr.querySelector(".line-total");
+        if (cell) cell.textContent = fmtLKR(total);
+      });
+      document.getElementById("subTotalCell").textContent = fmtLKR(subtotal);
+      document.getElementById("grandTotalCell").textContent = fmtLKR(subtotal);
+      document.getElementById("amountWords").textContent = amountToLKRWords(subtotal);
+    }
+
+    function addRow() {
+      const tbody = document.getElementById("itemsBody");
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td contenteditable="true">[Item Description]</td>
+        <td class="center"><input class="num-input qty-input" type="number" min="1" step="1" value="1" oninput="recalc()" /></td>
+        <td class="num"><input class="num-input price-input" type="number" min="0" step="0.01" value="0.00" oninput="recalc()" /></td>
+        <td class="num line-total">LKR 0.00</td>
+        <td class="center no-print"><button class="row-del" type="button" onclick="removeRow(this)" title="Remove row">×</button></td>
+      `;
+      tbody.appendChild(tr);
+      recalc();
+    }
+
+    function removeRow(btn) {
+      const tbody = document.getElementById("itemsBody");
+      if (tbody.rows.length <= 1) return;
+      btn.closest("tr").remove();
+      recalc();
+    }
+
+    function toggleStatus() {
+      const badge = document.getElementById("statusBadge");
+      if (badge.classList.contains("status-unpaid")) {
+        badge.classList.remove("status-unpaid");
+        badge.classList.add("status-paid");
+        badge.textContent = "STATUS: PAID";
+      } else {
+        badge.classList.remove("status-paid");
+        badge.classList.add("status-unpaid");
+        badge.textContent = "STATUS: UNPAID";
+      }
+    }
+
+    function syncRef() {
+      const val = document.getElementById("invNo").textContent.trim();
+      document.getElementById("payRef").textContent = val || "[INVOICE NUMBER]";
+      document.getElementById("termsRef").textContent = val || "[INVOICE NUMBER]";
+    }
+
+    // Set today's date as default editable value if needed
+    (function initDates() {
+      const today = new Date();
+      const iso = today.toISOString().split("T")[0];
+      const due = new Date(today.getTime() + 7 * 86400000).toISOString().split("T")[0];
+      document.getElementById("invDate").value = iso;
+      document.getElementById("dueDate").value = due;
+    })();
+  </script>
+</body>
+</html>

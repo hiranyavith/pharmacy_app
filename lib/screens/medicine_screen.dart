@@ -278,11 +278,11 @@ class _MedicineScreenState extends State<MedicineScreen> {
 
                 // Manual search
                 SizedBox(
-                  width: 220,
+                  width: 240,
                   child: TextField(
                     controller: _searchCtrl,
                     decoration: const InputDecoration(
-                      hintText: 'Search name, category or barcode…',
+                      hintText: 'Search brand, drug, category or barcode…',
                       prefixIcon: Icon(Icons.search, size: 18),
                       isDense: true,
                     ),
@@ -335,7 +335,8 @@ class _MedicineScreenState extends State<MedicineScreen> {
                                       headingRowColor: WidgetStateProperty.all(
                                           AppTheme.primary.withOpacity(0.06)),
                                       columns: const [
-                                        DataColumn(label: Text('Name')),
+                                        DataColumn(label: Text('Brand Name')),
+                                        DataColumn(label: Text('Drug Name')),
                                         DataColumn(label: Text('Category')),
                                         DataColumn(label: Text('Barcode')),
                                         DataColumn(label: Text('Price')),
@@ -354,6 +355,14 @@ class _MedicineScreenState extends State<MedicineScreen> {
                                               style: const TextStyle(
                                                   fontWeight:
                                                       FontWeight.w500))),
+                                          DataCell(Text(
+                                              m.drugName.isEmpty
+                                                  ? '—'
+                                                  : m.drugName,
+                                              style: TextStyle(
+                                                  color: m.drugName.isEmpty
+                                                      ? AppTheme.textSub
+                                                      : AppTheme.textMain))),
                                           DataCell(Container(
                                             padding: const EdgeInsets.symmetric(
                                                 horizontal: 8, vertical: 3),
@@ -670,7 +679,13 @@ class _MedicineFormState extends State<_MedicineForm> {
   final _barcodeFocus = FocusNode();
   bool _generatingBarcode = false;
 
-  late TextEditingController _name, _cat, _price, _stock, _warnLimit, _barcode;
+  late TextEditingController _name,
+      _drugName,
+      _cat,
+      _price,
+      _stock,
+      _warnLimit,
+      _barcode;
   DateTime? _expiry;
   bool _saving = false;
   bool _barcodeJustScanned = false; // visual flash feedback
@@ -686,6 +701,7 @@ class _MedicineFormState extends State<_MedicineForm> {
     super.initState();
     final m = widget.medicine;
     _name = TextEditingController(text: m?.name ?? '');
+    _drugName = TextEditingController(text: m?.drugName ?? '');
     _cat = TextEditingController(text: m?.category ?? '');
     _price = TextEditingController(
         text: m != null && m.price > 0 ? m.price.toStringAsFixed(2) : '');
@@ -694,6 +710,7 @@ class _MedicineFormState extends State<_MedicineForm> {
     _warnLimit =
         TextEditingController(text: (m?.stockWarningLimit ?? 10).toString());
     _barcode = TextEditingController(text: m?.barcode ?? '');
+    _expiry = m?.expiryDate;
 
     // When a USB scan arrives while the form is open, fill the barcode field
     // regardless of which field currently has focus.
@@ -715,6 +732,7 @@ class _MedicineFormState extends State<_MedicineForm> {
     _barcodeSub?.cancel();
     _barcodeFocus.dispose();
     _name.dispose();
+    _drugName.dispose();
     _cat.dispose();
     _price.dispose();
     _stock.dispose();
@@ -729,6 +747,7 @@ class _MedicineFormState extends State<_MedicineForm> {
     final med = Medicine(
       id: widget.medicine?.id,
       name: _name.text.trim(),
+      drugName: _drugName.text.trim(),
       category: _cat.text.trim(),
       price: double.tryParse(_price.text) ?? 0,
       stock: int.tryParse(_stock.text) ?? 0,
@@ -753,11 +772,13 @@ class _MedicineFormState extends State<_MedicineForm> {
   }
 
   Future<void> _pickDate() async {
+    final now = DateTime.now();
+    final first = (_expiry != null && _expiry!.isBefore(now)) ? _expiry! : now;
     final d = await showDatePicker(
       context: context,
-      initialDate: _expiry ?? DateTime.now().add(const Duration(days: 365)),
-      firstDate: DateTime.now(),
-      lastDate: DateTime.now().add(const Duration(days: 3650)),
+      initialDate: _expiry ?? now.add(const Duration(days: 365)),
+      firstDate: first,
+      lastDate: now.add(const Duration(days: 3650)),
     );
     if (d != null) setState(() => _expiry = d);
   }
@@ -798,14 +819,24 @@ class _MedicineFormState extends State<_MedicineForm> {
           key: _formKey,
           child: SingleChildScrollView(
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              // Name
+              // Brand Name
               TextFormField(
                 controller: _name,
                 decoration: const InputDecoration(
-                  labelText: 'Product Name *',
+                  labelText: 'Brand Name *',
                   prefixIcon: Icon(Icons.medication_outlined, size: 18),
                 ),
                 validator: (v) => v == null || v.isEmpty ? 'Required' : null,
+              ),
+              const SizedBox(height: 12),
+
+              // Drug Name
+              TextFormField(
+                controller: _drugName,
+                decoration: const InputDecoration(
+                  labelText: 'Drug Name',
+                  prefixIcon: Icon(Icons.science_outlined, size: 18),
+                ),
               ),
               const SizedBox(height: 12),
 
