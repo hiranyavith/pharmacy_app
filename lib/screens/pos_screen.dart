@@ -33,7 +33,24 @@ class _POSScreenState extends State<POSScreen> {
   List<CartItem> _cart = [];
   bool _searching = false;
   bool _processing = false;
+  bool _holding = false;
+  int _heldCount = 0;
   PaymentType _paymentType = PaymentType.cash;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadHeldCount();
+  }
+
+  Future<void> _loadHeldCount() async {
+    try {
+      final count = await _billSvc.getHeldBillCount();
+      if (mounted) setState(() => _heldCount = count);
+    } catch (_) {
+      // Ignore on startup if held_bills table has not been created yet.
+    }
+  }
 
   @override
   void dispose() {
@@ -165,6 +182,23 @@ class _POSScreenState extends State<POSScreen> {
     setState(() => _cart.clear());
   }
 
+  void _resetOrderForm() {
+    _clearCart();
+    _discountCtrl.text = '0';
+    _cashCtrl.text = '0';
+    _customerCtrl.clear();
+    setState(() {
+      _discountType = DiscountType.rs;
+      _paymentType = PaymentType.cash;
+    });
+  }
+
+  String _formatNumInput(double value) {
+    if (value == 0) return '0';
+    if (value == value.roundToDouble()) return '${value.toInt()}';
+    return value.toStringAsFixed(2);
+  }
+
   DiscountType _discountType = DiscountType.rs;
   // ── Totals ─────────────────────────────────────────────────────────────────
   double get _subtotal => _cart.fold(0, (s, i) => s + i.lineTotal);
@@ -197,10 +231,7 @@ class _POSScreenState extends State<POSScreen> {
         paymentType: _paymentType,
         customerName: _customerCtrl.text.trim(),
       );
-      _clearCart();
-      _discountCtrl.text = '0';
-      _cashCtrl.text = '0';
-      _customerCtrl.clear();
+      _resetOrderForm();
       if (mounted) {
         showSuccess(context, 'Bill ${bill.invoiceNo} created!');
         _showBillDialog(bill);
@@ -209,6 +240,236 @@ class _POSScreenState extends State<POSScreen> {
       if (mounted) showError(context, 'Error: $e');
     } finally {
       if (mounted) setState(() => _processing = false);
+    }
+  }
+
+  // ── Hold current bill ──────────────────────────────────────────────────────
+  Future<void> _promptAndHoldBill() async {
+    if (_cart.isEmpty) {
+      showError(context, 'Cart is empty.');
+      return;
+    }
+    final label = await showDialog<String>(
+      context: context,
+      builder: (_) => _HoldBillDialog(
+        initialLabel: _customerCtrl.text.trim(),
+        itemCount: _cart.length,
+        total: _total,
+      ),
+    );
+    if (label == null || !mounted) return;
+
+    final saved = await _saveCartAsHold(label);
+    if (saved && mounted) {
+      showSuccess(context, 'Bill placed on hold.');
+      _searchFocus.requestFocus();
+    }
+  }
+
+  Future<bool> _saveCartAsHold(String holdLabel) async {
+    setState(() => _holding = true);
+    try {
+      await _billSvc.holdBill(
+        _cart,
+        holdLabel: holdLabel,
+        discount: _discountInput,
+        discountType: _discountType,
+        cashGiven: _cash,
+        paymentType: _paymentType,
+        customerName: _customerCtrl.text.trim(),
+      );
+      _resetOrderForm();
+      await _loadHeldCount();
+      return true;
+    } catch (e) {
+      if (mounted) showError(context, 'Could not hold bill: $e');
+      return false;
+    } finally {
+      if (mounted) setState(() => _holding = false);
+    }
+  }
+
+  // ── Open held bills dialog & resume ────────────────────────────────────────
+  Future<void> _openHeldBillsDialog() async {
+    final selected = await showDialog<HeldBill>(
+      context: context,
+      builder: (_) => _HeldBillsDialog(
+        billSvc: _billSvc,
+        onChanged: _loadHeldCount,
+      ),
+    );
+    await _loadHeldCount();
+    if (selected == null || !mounted) {
+      _searchFocus.requestFocus();
+      return;
+    }
+
+    if (_cart.isNotEmpty) {
+      final choice = await showDialog<_ResumeConflictChoice>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Row(children: [
+            Icon(Icons.shopping_cart_checkout,
+                color: AppTheme.warning, size: 22),
+            SizedBox(width: 8),
+            Text('Current Cart Has Items'),
+          ]),
+          content: Text(
+            'You currently have ${_cart.length} item(s) in the active cart. '
+            'Hold the current bill before resuming "${selected.holdLabel}", '
+            'or discard the current cart?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, _ResumeConflictChoice.cancel),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () =>
+                  Navigator.pop(ctx, _ResumeConflictChoice.discard),
+              style: TextButton.styleFrom(foregroundColor: AppTheme.danger),
+              child: const Text('Discard Current'),
+            ),
+            ElevatedButton.icon(
+              icon: const Icon(Icons.pause_circle_outline, size: 16),
+              label: const Text('Hold Current & Resume'),
+              onPressed: () =>
+                  Navigator.pop(ctx, _ResumeConflictChoice.holdAndResume),
+            ),
+          ],
+        ),
+      );
+
+      if (choice == null || choice == _ResumeConflictChoice.cancel || !mounted) {
+        return;
+      }
+      if (choice == _ResumeConflictChoice.holdAndResume) {
+        final ok = await _saveCartAsHold(_customerCtrl.text.trim());
+        if (!ok || !mounted) return;
+      }
+    }
+
+    await _resumeHeldBill(selected);
+  }
+
+  Future<void> _resumeHeldBill(HeldBill held) async {
+    try {
+      final medIds = held.items
+          .map((i) => i.medicineId)
+          .whereType<int>()
+          .toList();
+      final medMap = await _medSvc.getByIds(medIds);
+
+      final restoredCart = <CartItem>[];
+      final newQtyCtrls = <int, TextEditingController>{};
+      final newPriceCtrls = <int, TextEditingController>{};
+      final warnings = <String>[];
+
+      for (final item in held.items) {
+        if (item.medicineId == null) {
+          final id = _customIdCounter--;
+          final virtual = Medicine(
+            id: id,
+            name: item.medName,
+            drugName: item.drugName,
+            category: 'Custom Item',
+            price: item.unitPrice,
+            stock: 999999,
+            stockWarningLimit: 0,
+            isActive: true,
+          );
+          restoredCart.add(CartItem(medicine: virtual, quantity: item.quantity));
+          newQtyCtrls[id] = TextEditingController(text: '${item.quantity}');
+          newPriceCtrls[id] =
+              TextEditingController(text: item.unitPrice.toStringAsFixed(2));
+          continue;
+        }
+
+        final med = medMap[item.medicineId!];
+        if (med == null || !med.isActive || med.stock <= 0) {
+          warnings.add('${item.medName} is unavailable or out of stock');
+          continue;
+        }
+
+        final qty = item.quantity.clamp(1, med.stock);
+        if (qty < item.quantity) {
+          warnings.add(
+              '${med.name} qty adjusted from ${item.quantity} to $qty (stock limit)');
+        }
+
+        final hasOverride = (item.unitPrice - med.price).abs() > 0.001;
+        final existingIdx =
+            restoredCart.indexWhere((c) => c.medicine.id == med.id);
+        if (existingIdx >= 0) {
+          final mergedQty =
+              (restoredCart[existingIdx].quantity + qty).clamp(1, med.stock);
+          restoredCart[existingIdx].quantity = mergedQty;
+          newQtyCtrls[med.id!]?.text = '$mergedQty';
+        } else {
+          final cartItem = CartItem(
+            medicine: med,
+            quantity: qty,
+            sellingPrice: hasOverride ? item.unitPrice : null,
+          );
+          restoredCart.add(cartItem);
+          newQtyCtrls[med.id!] = TextEditingController(text: '$qty');
+          newPriceCtrls[med.id!] = TextEditingController(
+              text: cartItem.effectivePrice.toStringAsFixed(2));
+        }
+      }
+
+      if (restoredCart.isEmpty) {
+        for (final c in newQtyCtrls.values) {
+          c.dispose();
+        }
+        for (final c in newPriceCtrls.values) {
+          c.dispose();
+        }
+        if (mounted) {
+          showError(
+            context,
+            'Could not resume bill: ${warnings.isNotEmpty ? warnings.join('; ') : 'no items available'}.',
+          );
+        }
+        return;
+      }
+
+      await _billSvc.deleteHeldBill(held.id);
+
+      for (final c in _qtyControllers.values) {
+        c.dispose();
+      }
+      for (final c in _priceControllers.values) {
+        c.dispose();
+      }
+      _qtyControllers
+        ..clear()
+        ..addAll(newQtyCtrls);
+      _priceControllers
+        ..clear()
+        ..addAll(newPriceCtrls);
+
+      _customerCtrl.text = held.customerName;
+      _discountCtrl.text = _formatNumInput(held.discount);
+      _cashCtrl.text = _formatNumInput(held.cashGiven);
+
+      setState(() {
+        _cart = restoredCart;
+        _discountType = held.discountType;
+        _paymentType = held.paymentType;
+      });
+
+      await _loadHeldCount();
+      if (mounted) {
+        if (warnings.isNotEmpty) {
+          showError(context, 'Resumed with notes: ${warnings.join('; ')}');
+        } else {
+          showSuccess(context, 'Held bill "${held.holdLabel}" resumed.');
+        }
+        _searchFocus.requestFocus();
+      }
+    } catch (e) {
+      if (mounted) showError(context, 'Error resuming held bill: $e');
     }
   }
 
@@ -280,6 +541,38 @@ class _POSScreenState extends State<POSScreen> {
                       padding: const EdgeInsets.symmetric(
                           horizontal: 10, vertical: 6)),
                 ),
+              // ── Held Bills (resume / manage) ────────────────────
+              TextButton.icon(
+                onPressed: _openHeldBillsDialog,
+                icon: const Icon(Icons.pause_circle_outline,
+                    size: 16, color: AppTheme.primary),
+                label: Row(mainAxisSize: MainAxisSize.min, children: [
+                  const Text('Held Bills',
+                      style: TextStyle(color: AppTheme.primary, fontSize: 13)),
+                  if (_heldCount > 0) ...[
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: AppTheme.warning,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        '$_heldCount',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ]),
+                style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 6)),
+              ),
               // ── NEW: add a non-inventory item ────────────────────
               TextButton.icon(
                 onPressed: () => showDialog(
@@ -413,6 +706,28 @@ class _POSScreenState extends State<POSScreen> {
                     const Text('Search and add medicines above',
                         style:
                             TextStyle(color: AppTheme.textSub, fontSize: 12)),
+                    if (_heldCount > 0) ...[
+                      const SizedBox(height: 16),
+                      OutlinedButton.icon(
+                        onPressed: _openHeldBillsDialog,
+                        icon: const Icon(Icons.play_circle_outline,
+                            size: 18, color: AppTheme.warning),
+                        label: Text(
+                          'Resume Held Bill ($_heldCount)',
+                          style: const TextStyle(
+                            color: AppTheme.warning,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          side: const BorderSide(color: AppTheme.warning),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 10),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8)),
+                        ),
+                      ),
+                    ],
                   ]))
                 : Column(children: [
                     // ── Table header ──────────────────────
@@ -1042,7 +1357,9 @@ class _POSScreenState extends State<POSScreen> {
                 width: double.infinity,
                 height: 50,
                 child: ElevatedButton.icon(
-                  onPressed: _processing || _cart.isEmpty ? null : _processSale,
+                  onPressed: _processing || _holding || _cart.isEmpty
+                      ? null
+                      : _processSale,
                   icon: _processing
                       ? const SizedBox(
                           width: 18,
@@ -1060,6 +1377,36 @@ class _POSScreenState extends State<POSScreen> {
                   style: ElevatedButton.styleFrom(
                     backgroundColor:
                         _isCard ? AppTheme.primary : AppTheme.success,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                height: 42,
+                child: OutlinedButton.icon(
+                  onPressed: _processing || _holding || _cart.isEmpty
+                      ? null
+                      : _promptAndHoldBill,
+                  icon: _holding
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.pause_circle_outline, size: 18),
+                  label: const Text(
+                    'Hold Bill',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppTheme.warning,
+                    side: BorderSide(
+                      color: _cart.isEmpty
+                          ? Colors.grey[300]!
+                          : AppTheme.warning,
+                    ),
                     shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(10)),
                   ),
@@ -1575,6 +1922,508 @@ class _CustomItemDialogState extends State<_CustomItemDialog> {
           },
         ),
       ],
+    );
+  }
+}
+
+enum _ResumeConflictChoice { cancel, discard, holdAndResume }
+
+// ─────────────────────────────────────────────────────────────
+// Hold Bill Dialog (optional note / label)
+// ─────────────────────────────────────────────────────────────
+class _HoldBillDialog extends StatefulWidget {
+  final String initialLabel;
+  final int itemCount;
+  final double total;
+
+  const _HoldBillDialog({
+    required this.initialLabel,
+    required this.itemCount,
+    required this.total,
+  });
+
+  @override
+  State<_HoldBillDialog> createState() => _HoldBillDialogState();
+}
+
+class _HoldBillDialogState extends State<_HoldBillDialog> {
+  late final TextEditingController _labelCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _labelCtrl = TextEditingController(text: widget.initialLabel);
+  }
+
+  @override
+  void dispose() {
+    _labelCtrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() => Navigator.pop(context, _labelCtrl.text.trim());
+
+  @override
+  Widget build(BuildContext context) {
+    final fmt = NumberFormat('#,##0.00');
+    return AlertDialog(
+      title: const Row(children: [
+        Icon(Icons.pause_circle_outline, color: AppTheme.warning, size: 22),
+        SizedBox(width: 8),
+        Text('Hold Current Bill'),
+      ]),
+      content: SizedBox(
+        width: 380,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: AppTheme.warning.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AppTheme.warning.withValues(alpha: 0.25)),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('${widget.itemCount} item(s)',
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w600, fontSize: 13)),
+                  Text('Rs. ${fmt.format(widget.total)}',
+                      style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 15,
+                          color: AppTheme.warning)),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _labelCtrl,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Hold Note / Customer Label (optional)',
+                hintText: 'e.g. Waiting for cash / John',
+                prefixIcon: Icon(Icons.label_outline, size: 18),
+                isDense: true,
+              ),
+              onSubmitted: (_) => _submit(),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Stock will not be deducted until this held bill is resumed and billed.',
+              style: TextStyle(fontSize: 11, color: AppTheme.textSub),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton.icon(
+          onPressed: _submit,
+          icon: const Icon(Icons.pause_circle_outline, size: 16),
+          label: const Text('Hold Bill'),
+          style: ElevatedButton.styleFrom(backgroundColor: AppTheme.warning),
+        ),
+      ],
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────
+// Held Bills List & Resume Dialog
+// ─────────────────────────────────────────────────────────────
+class _HeldBillsDialog extends StatefulWidget {
+  final BillingService billSvc;
+  final Future<void> Function() onChanged;
+
+  const _HeldBillsDialog({
+    required this.billSvc,
+    required this.onChanged,
+  });
+
+  @override
+  State<_HeldBillsDialog> createState() => _HeldBillsDialogState();
+}
+
+class _HeldBillsDialogState extends State<_HeldBillsDialog> {
+  List<HeldBill> _heldBills = [];
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final list = await widget.billSvc.getHeldBills();
+      if (mounted) {
+        setState(() {
+          _heldBills = list;
+          _loading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.toString();
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _deleteHeld(HeldBill bill) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Discard Held Bill?'),
+        content: Text(
+          'Remove "${bill.holdLabel}" (${bill.items.length} item(s)) from held bills?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(backgroundColor: AppTheme.danger),
+            child: const Text('Discard'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    try {
+      await widget.billSvc.deleteHeldBill(bill.id);
+      await widget.onChanged();
+      await _load();
+      if (mounted) showSuccess(context, 'Held bill discarded.');
+    } catch (e) {
+      if (mounted) showError(context, 'Error discarding held bill: $e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fmt = NumberFormat('#,##0.00');
+    final dateFmt = DateFormat('dd MMM yyyy · hh:mm a');
+
+    return Dialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 680, maxHeight: 600),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Header
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+              decoration: BoxDecoration(
+                color: AppTheme.warning.withValues(alpha: 0.08),
+                borderRadius: const BorderRadius.only(
+                  topLeft: Radius.circular(14),
+                  topRight: Radius.circular(14),
+                ),
+              ),
+              child: Row(children: [
+                const Icon(Icons.pause_circle_outline,
+                    color: AppTheme.warning, size: 22),
+                const SizedBox(width: 10),
+                Text(
+                  'Held Bills (${_heldBills.length})',
+                  style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: AppTheme.textMain),
+                ),
+                const Spacer(),
+                IconButton(
+                  icon: const Icon(Icons.refresh, size: 18),
+                  tooltip: 'Refresh',
+                  onPressed: _load,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close, size: 20),
+                  onPressed: () => Navigator.pop(context),
+                ),
+              ]),
+            ),
+            const Divider(height: 1),
+
+            // Body
+            Expanded(
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : _error != null
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.error_outline,
+                                    color: AppTheme.danger, size: 40),
+                                const SizedBox(height: 10),
+                                const Text('Could not load held bills',
+                                    style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 15)),
+                                const SizedBox(height: 6),
+                                Text(_error!,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                        fontSize: 12, color: AppTheme.textSub)),
+                                const SizedBox(height: 12),
+                                ElevatedButton.icon(
+                                  onPressed: _load,
+                                  icon: const Icon(Icons.refresh, size: 16),
+                                  label: const Text('Retry'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      : _heldBills.isEmpty
+                          ? Center(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.pause_circle_outline,
+                                      size: 56, color: Colors.grey[300]),
+                                  const SizedBox(height: 10),
+                                  const Text('No held bills',
+                                      style: TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w500,
+                                          color: AppTheme.textSub)),
+                                  const SizedBox(height: 4),
+                                  const Text(
+                                    'Use "Hold Bill" in Order Summary to park a bill and serve another customer.',
+                                    style: TextStyle(
+                                        fontSize: 12, color: AppTheme.textSub),
+                                  ),
+                                ],
+                              ),
+                            )
+                          : ListView.separated(
+                              padding: const EdgeInsets.all(16),
+                              itemCount: _heldBills.length,
+                              separatorBuilder: (_, __) =>
+                                  const SizedBox(height: 12),
+                              itemBuilder: (_, i) {
+                                final b = _heldBills[i];
+                                final isCard =
+                                    b.paymentType == PaymentType.card;
+                                return Container(
+                                  padding: const EdgeInsets.all(14),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border:
+                                        Border.all(color: Colors.grey[200]!),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: Colors.black
+                                            .withValues(alpha: 0.03),
+                                        blurRadius: 4,
+                                        offset: const Offset(0, 2),
+                                      ),
+                                    ],
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(children: [
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 8, vertical: 3),
+                                          decoration: BoxDecoration(
+                                            color: AppTheme.warning
+                                                .withValues(alpha: 0.12),
+                                            borderRadius:
+                                                BorderRadius.circular(6),
+                                          ),
+                                          child: Text('#${b.id}',
+                                              style: const TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.bold,
+                                                  color: AppTheme.warning)),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            b.holdLabel.isNotEmpty
+                                                ? b.holdLabel
+                                                : 'Held Bill #${b.id}',
+                                            style: const TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 14),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                        Text(
+                                          'Rs. ${fmt.format(b.total)}',
+                                          style: const TextStyle(
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 16,
+                                              color: AppTheme.primary),
+                                        ),
+                                      ]),
+                                      const SizedBox(height: 6),
+                                      Wrap(
+                                        spacing: 12,
+                                        runSpacing: 4,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        children: [
+                                          Text(
+                                            dateFmt.format(b.createdAt),
+                                            style: const TextStyle(
+                                                fontSize: 11,
+                                                color: AppTheme.textSub),
+                                          ),
+                                          Text(
+                                            '${b.items.length} item(s)',
+                                            style: const TextStyle(
+                                                fontSize: 11,
+                                                color: AppTheme.textSub),
+                                          ),
+                                          Text(
+                                            isCard ? 'Card' : 'Cash',
+                                            style: TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600,
+                                                color: isCard
+                                                    ? AppTheme.primary
+                                                    : AppTheme.success),
+                                          ),
+                                          if (b.customerName.isNotEmpty &&
+                                              b.customerName != b.holdLabel)
+                                            Text(
+                                              'Customer: ${b.customerName}',
+                                              style: const TextStyle(
+                                                  fontSize: 11,
+                                                  color: AppTheme.textSub),
+                                            ),
+                                          if (b.discount > 0)
+                                            Text(
+                                              b.discountType ==
+                                                      DiscountType.percent
+                                                  ? 'Discount: ${b.discount}%'
+                                                  : 'Discount: Rs. ${fmt.format(b.discount)}',
+                                              style: const TextStyle(
+                                                  fontSize: 11,
+                                                  color: AppTheme.warning,
+                                                  fontWeight: FontWeight.w600),
+                                            ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 10),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 10, vertical: 8),
+                                        decoration: BoxDecoration(
+                                          color: Colors.grey[50],
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                          border: Border.all(
+                                              color: Colors.grey[200]!),
+                                        ),
+                                        child: Column(
+                                          children: b.items
+                                              .map((item) => Padding(
+                                                    padding: const EdgeInsets
+                                                        .symmetric(vertical: 2),
+                                                    child: Row(children: [
+                                                      Expanded(
+                                                        child: Text(
+                                                          item.medName,
+                                                          style:
+                                                              const TextStyle(
+                                                                  fontSize: 12),
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                        ),
+                                                      ),
+                                                      Text(
+                                                        '×${item.quantity}',
+                                                        style: const TextStyle(
+                                                            fontSize: 12,
+                                                            color: AppTheme
+                                                                .textSub),
+                                                      ),
+                                                      const SizedBox(width: 12),
+                                                      SizedBox(
+                                                        width: 80,
+                                                        child: Text(
+                                                          'Rs. ${fmt.format(item.lineTotal)}',
+                                                          textAlign:
+                                                              TextAlign.right,
+                                                          style: const TextStyle(
+                                                              fontSize: 12,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w600),
+                                                        ),
+                                                      ),
+                                                    ]),
+                                                  ))
+                                              .toList(),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 10),
+                                      Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.end,
+                                        children: [
+                                          TextButton.icon(
+                                            onPressed: () => _deleteHeld(b),
+                                            icon: const Icon(
+                                                Icons.delete_outline,
+                                                size: 16,
+                                                color: AppTheme.danger),
+                                            label: const Text('Discard',
+                                                style: TextStyle(
+                                                    color: AppTheme.danger,
+                                                    fontSize: 12)),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          ElevatedButton.icon(
+                                            onPressed: () =>
+                                                Navigator.pop(context, b),
+                                            icon: const Icon(
+                                                Icons.play_arrow_rounded,
+                                                size: 18),
+                                            label: const Text('Resume Bill'),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

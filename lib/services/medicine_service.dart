@@ -216,5 +216,22 @@ class MedicineService {
     return rows.map(Medicine.fromMap).toList();
   }
 
-  
+  /// Fetch multiple medicines by their IDs in a single query.
+  Future<Map<int, Medicine>> getByIds(List<int> ids) async {
+    final uniqueIds = ids.toSet().toList();
+    if (uniqueIds.isEmpty) return {};
+
+    final placeholders =
+        List.generate(uniqueIds.length, (i) => ':p$i').join(',');
+    final rows = await _db.query(
+      'SELECT * FROM medicines WHERE id IN ($placeholders)',
+      uniqueIds,
+    );
+    final map = <int, Medicine>{};
+    for (final row in rows) {
+      final med = Medicine.fromMap(row);
+      if (med.id != null) map[med.id!] = med;
+    }
+    return map;
+  }
 }

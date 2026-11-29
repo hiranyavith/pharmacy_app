@@ -25,6 +25,19 @@ class BillingService {
     return '$datePart-${(lastSeq + 1).toString().padLeft(4, '0')}';
   }
 
+  ({double subtotal, double total}) _computeTotals(
+    List<CartItem> cart,
+    double discount,
+    DiscountType discountType,
+  ) {
+    final subtotal = cart.fold(0.0, (s, i) => s + i.lineTotal);
+    final discountAmount = discountType == DiscountType.percent
+        ? (subtotal * discount / 100).clamp(0, subtotal)
+        : discount.clamp(0, subtotal);
+    final total = (subtotal - discountAmount).clamp(0, double.infinity).toDouble();
+    return (subtotal: subtotal, total: total);
+  }
+
   // ── Create bill from cart ─────────────────────────────────────────────────
   Future<Bill> createBill(
     List<CartItem> cart, {
@@ -36,12 +49,9 @@ class BillingService {
     String customerName = '',
   }) async {
     final invoiceNo = await _generateInvoiceNo();
-    final subtotal = cart.fold(0.0, (s, i) => s + i.lineTotal);
-    final discountAmount = discountType == DiscountType.percent
-        ? (subtotal * discount / 100).clamp(0, subtotal)
-        : discount.clamp(0, subtotal);
-
-    final total = subtotal - discountAmount.toDouble();
+    final totals = _computeTotals(cart, discount, discountType);
+    final subtotal = totals.subtotal;
+    final total = totals.total;
     change = given > 0 ? (given - total).clamp(0, double.infinity) : 0.0;
     final paymentStr = paymentType == PaymentType.card ? 'card' : 'cash';
     final discountStr = discountType == DiscountType.percent ? 'percent' : 'rs';
@@ -233,5 +243,132 @@ class BillingService {
       'UPDATE bills SET subtotal=:p0,discount=:p1,total=:p2 WHERE id=:p3',
       [subtotal, bill.discount, total, bill.id],
     );
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // HELD BILLS (park / resume bills)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /// Places the current cart on hold in `held_bills` + `held_bill_items`
+  /// without deducting stock or generating a final invoice number.
+  Future<HeldBill> holdBill(
+    List<CartItem> cart, {
+    String holdLabel = '',
+    double discount = 0,
+    DiscountType discountType = DiscountType.rs,
+    double cashGiven = 0,
+    PaymentType paymentType = PaymentType.cash,
+    String customerName = '',
+  }) async {
+    final totals = _computeTotals(cart, discount, discountType);
+    final paymentStr = paymentType == PaymentType.card ? 'card' : 'cash';
+    final discountStr = discountType == DiscountType.percent ? 'percent' : 'rs';
+    final trimmedCustomer = customerName.trim();
+    final trimmedLabel = holdLabel.trim().isNotEmpty
+        ? holdLabel.trim()
+        : (trimmedCustomer.isNotEmpty ? trimmedCustomer : 'Held Bill');
+
+    final res = await _db.execute(
+      '''INSERT INTO held_bills
+           (hold_label,customer_name,subtotal,discount,discount_type,
+            total,payment_type,cash_given,item_count)
+         VALUES (:p0,:p1,:p2,:p3,:p4,:p5,:p6,:p7,:p8)''',
+      [
+        trimmedLabel,
+        trimmedCustomer,
+        totals.subtotal,
+        discount,
+        discountStr,
+        totals.total,
+        paymentStr,
+        cashGiven,
+        cart.length,
+      ],
+    );
+    final heldBillId = res.lastInsertID.toInt();
+
+    final items = <HeldBillItem>[];
+    for (final item in cart) {
+      final unitPrice = item.effectivePrice;
+      final mrp = item.medicine.price;
+      final isCustom = item.medicine.id == null || item.medicine.id! < 0;
+      await _db.execute(
+        '''INSERT INTO held_bill_items
+             (held_bill_id,medicine_id,med_name,drug_name,quantity,unit_price,mrp)
+           VALUES (:p0,:p1,:p2,:p3,:p4,:p5,:p6)''',
+        [
+          heldBillId,
+          isCustom ? null : item.medicine.id,
+          item.medicine.name,
+          item.medicine.drugName.isEmpty ? null : item.medicine.drugName,
+          item.quantity,
+          unitPrice,
+          mrp,
+        ],
+      );
+      items.add(HeldBillItem(
+        id: 0,
+        heldBillId: heldBillId,
+        medicineId: isCustom ? null : item.medicine.id,
+        medName: item.medicine.name,
+        drugName: item.medicine.drugName,
+        quantity: item.quantity,
+        unitPrice: unitPrice,
+        mrp: mrp,
+      ));
+    }
+
+    return HeldBill(
+      id: heldBillId,
+      holdLabel: trimmedLabel,
+      customerName: trimmedCustomer,
+      subtotal: totals.subtotal,
+      discount: discount,
+      discountType: discountType,
+      total: totals.total,
+      paymentType: paymentType,
+      cashGiven: cashGiven,
+      itemCount: cart.length,
+      createdAt: DateTime.now(),
+      items: items,
+    );
+  }
+
+  /// Returns all held bills (newest first) along with their line items.
+  Future<List<HeldBill>> getHeldBills() async {
+    final billRows =
+        await _db.query('SELECT * FROM held_bills ORDER BY created_at DESC');
+    if (billRows.isEmpty) return [];
+
+    final bills = billRows.map(HeldBill.fromMap).toList();
+    final ids = bills.map((b) => b.id).toList();
+    final placeholders = List.generate(ids.length, (i) => ':p$i').join(',');
+    final itemRows = await _db.query(
+      'SELECT * FROM held_bill_items WHERE held_bill_id IN ($placeholders) ORDER BY id ASC',
+      ids,
+    );
+
+    final itemsByBill = <int, List<HeldBillItem>>{};
+    for (final row in itemRows) {
+      final item = HeldBillItem.fromMap(row);
+      itemsByBill.putIfAbsent(item.heldBillId, () => []).add(item);
+    }
+
+    for (final bill in bills) {
+      bill.items = itemsByBill[bill.id] ?? [];
+    }
+    return bills;
+  }
+
+  /// Lightweight count of held bills for badge display.
+  Future<int> getHeldBillCount() async {
+    final rows = await _db.query('SELECT COUNT(*) AS cnt FROM held_bills');
+    if (rows.isEmpty) return 0;
+    return int.tryParse(rows.first['cnt']?.toString() ?? '0') ?? 0;
+  }
+
+  /// Deletes a held bill (cascade deletes its items).
+  Future<void> deleteHeldBill(int heldBillId) async {
+    await _db.execute('DELETE FROM held_bills WHERE id = :p0', [heldBillId]);
   }
 }
