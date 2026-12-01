@@ -1,4 +1,5 @@
 // lib/screens/pos_screen.dart
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -32,6 +33,8 @@ class _POSScreenState extends State<POSScreen> {
   List<Medicine> _searchResults = [];
   List<CartItem> _cart = [];
   bool _searching = false;
+  Timer? _searchDebounce;
+  int _searchRequestId = 0;
   bool _processing = false;
   bool _holding = false;
   int _heldCount = 0;
@@ -54,6 +57,7 @@ class _POSScreenState extends State<POSScreen> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     for (final c in _qtyControllers.values) c.dispose();
     for (final c in _priceControllers.values) c.dispose();
     _searchCtrl.dispose();
@@ -87,18 +91,32 @@ class _POSScreenState extends State<POSScreen> {
   }
 
   // ── Search ─────────────────────────────────────────────────────────────────
-  Future<void> _search(String q) async {
-    if (q.isEmpty) {
-      setState(() => _searchResults = []);
-      return;
-    }
-    setState(() => _searching = true);
-    final r = await _medSvc.search(q);
-    if (mounted)
+  void _search(String q) {
+    _searchDebounce?.cancel();
+    if (q.trim().isEmpty) {
+      _searchRequestId++;
       setState(() {
-        _searchResults = r;
+        _searchResults = [];
         _searching = false;
       });
+      return;
+    }
+    _searchDebounce = Timer(const Duration(milliseconds: 250), () {
+      _runSearch(q);
+    });
+  }
+
+  Future<void> _runSearch(String q) async {
+    final trimmed = q.trim();
+    if (trimmed.isEmpty) return;
+    final requestId = ++_searchRequestId;
+    setState(() => _searching = true);
+    final r = await _medSvc.search(trimmed, limit: 50);
+    if (!mounted || requestId != _searchRequestId) return;
+    setState(() {
+      _searchResults = r;
+      _searching = false;
+    });
   }
 
   // ── Add to cart ────────────────────────────────────────────────────────────
@@ -602,12 +620,21 @@ class _POSScreenState extends State<POSScreen> {
                         ? IconButton(
                             icon: const Icon(Icons.close, size: 16),
                             onPressed: () {
+                              _searchDebounce?.cancel();
+                              _searchRequestId++;
                               _searchCtrl.clear();
-                              setState(() => _searchResults = []);
+                              setState(() {
+                                _searchResults = [];
+                                _searching = false;
+                              });
                             })
                         : null,
                   ),
                   onChanged: _search,
+                  onSubmitted: (q) {
+                    _searchDebounce?.cancel();
+                    _runSearch(q);
+                  },
                 ),
               ),
             ]),

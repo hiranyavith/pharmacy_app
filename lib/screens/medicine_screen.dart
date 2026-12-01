@@ -13,25 +13,61 @@ import 'label_design_screen.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 class MedicineScreen extends StatefulWidget {
-  const MedicineScreen({super.key});
+  final MedicineService? medicineService;
+  const MedicineScreen({super.key, this.medicineService});
   @override
   State<MedicineScreen> createState() => _MedicineScreenState();
 }
 
+class _InventoryColumnSpec {
+  final String label;
+  final double minWidth;
+  final double flex;
+  const _InventoryColumnSpec(this.label, this.minWidth, [this.flex = 0]);
+}
+
 class _MedicineScreenState extends State<MedicineScreen> {
-  final _svc = MedicineService();
+  static const List<_InventoryColumnSpec> _columns = [
+    _InventoryColumnSpec('Brand Name', 180, 2.2),
+    _InventoryColumnSpec('Drug Name', 150, 1.8),
+    _InventoryColumnSpec('Category', 120, 1.2),
+    _InventoryColumnSpec('Barcode', 140, 1.2),
+    _InventoryColumnSpec('Price', 105, 0.9),
+    _InventoryColumnSpec('Stock', 85, 0.7),
+    _InventoryColumnSpec('W_Limit', 85, 0.7),
+    _InventoryColumnSpec('Stock_v', 125, 1.0),
+    _InventoryColumnSpec('Expiry', 110, 0.9),
+    _InventoryColumnSpec('Actions', 184),
+  ];
+
+  static const double _rowHeight = 60.0;
+  static const List<int> _pageSizeOptions = [25, 50, 100];
+
+  late final MedicineService _svc = widget.medicineService ?? MedicineService();
   final _searchCtrl = TextEditingController();
   List<Medicine> _meds = [];
+  InventorySummary _summary = InventorySummary.empty;
+  int _page = 1;
+  int _pageSize = 50;
+  int _totalCount = 0;
+  int _totalPages = 1;
   bool _loading = true;
   bool _showInactive = false;
-  final _vScrollCtrl = ScrollController(); // outer vertical scroll
+  Timer? _searchDebounce;
+  int _loadRequestId = 0;
+  bool _isVisibleTab = true;
+  final _vScrollCtrl = ScrollController();
   final _hScrollCtrl = ScrollController();
+  final _hHeaderScrollCtrl = ScrollController();
+  bool _syncingHScroll = false;
 
   StreamSubscription<String>? _barcodeSub;
 
   @override
   void initState() {
     super.initState();
+    _hScrollCtrl.addListener(_onBodyHorizontalScroll);
+    _hHeaderScrollCtrl.addListener(_onHeaderHorizontalScroll);
     _load();
 
     // Listen for USB scanner barcodes while this screen is active
@@ -39,27 +75,76 @@ class _MedicineScreenState extends State<MedicineScreen> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _isVisibleTab = TickerMode.of(context);
+  }
+
+  @override
   void dispose() {
+    _searchDebounce?.cancel();
     _barcodeSub?.cancel();
+    _hScrollCtrl.removeListener(_onBodyHorizontalScroll);
+    _hHeaderScrollCtrl.removeListener(_onHeaderHorizontalScroll);
+    _searchCtrl.dispose();
     _vScrollCtrl.dispose();
     _hScrollCtrl.dispose();
+    _hHeaderScrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _onBodyHorizontalScroll() {
+    if (_syncingHScroll ||
+        !_hHeaderScrollCtrl.hasClients ||
+        !_hScrollCtrl.hasClients) {
+      return;
+    }
+    _syncingHScroll = true;
+    final target = _hScrollCtrl.offset.clamp(
+      _hHeaderScrollCtrl.position.minScrollExtent,
+      _hHeaderScrollCtrl.position.maxScrollExtent,
+    );
+    if (_hHeaderScrollCtrl.offset != target) {
+      _hHeaderScrollCtrl.jumpTo(target);
+    }
+    _syncingHScroll = false;
+  }
+
+  void _onHeaderHorizontalScroll() {
+    if (_syncingHScroll ||
+        !_hScrollCtrl.hasClients ||
+        !_hHeaderScrollCtrl.hasClients) {
+      return;
+    }
+    _syncingHScroll = true;
+    final target = _hHeaderScrollCtrl.offset.clamp(
+      _hScrollCtrl.position.minScrollExtent,
+      _hScrollCtrl.position.maxScrollExtent,
+    );
+    if (_hScrollCtrl.offset != target) {
+      _hScrollCtrl.jumpTo(target);
+    }
+    _syncingHScroll = false;
   }
 
   // ── Called whenever the USB scanner fires a complete code ─────────────────
   Future<void> _onBarcode(String code) async {
-    if (!mounted) return;
+    if (!mounted || !_isVisibleTab) return;
 
+    _searchDebounce?.cancel();
     // Fill search box and search
     _searchCtrl.text = code;
-    setState(() => _loading = true);
+    setState(() {
+      _page = 1;
+      _loading = true;
+    });
 
     final med = await _svc.getByBarcode(code);
     if (!mounted) return;
 
     if (med != null) {
       // Found — show it in the list
-      await _load(code);
+      await _load(query: code, resetPage: true);
     } else {
       // Not found — offer to add
       setState(() => _loading = false);
@@ -92,31 +177,140 @@ class _MedicineScreenState extends State<MedicineScreen> {
     }
   }
 
-  Future<void> _load([String q = '']) async {
+  void _onSearchChanged(String q) {
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted) return;
+      _load(query: q, resetPage: true);
+    });
+  }
+
+  Future<void> _load({String? query, bool resetPage = false}) async {
+    final q = query ?? _searchCtrl.text;
+    if (resetPage) _page = 1;
+    final requestId = ++_loadRequestId;
     setState(() => _loading = true);
-    final list = _showInactive
-        ? (q.isEmpty ? await _svc.getInactive() : await _svc.searchInactive(q))
-        : (q.isEmpty ? await _svc.getAll() : await _svc.search(q));
-    if (mounted)
+
+    try {
+      final results = await Future.wait([
+        _svc.getInventoryPage(
+          active: !_showInactive,
+          query: q,
+          page: _page,
+          pageSize: _pageSize,
+        ),
+        _svc.getInventorySummary(
+          active: !_showInactive,
+          query: q,
+        ),
+      ]);
+      if (!mounted || requestId != _loadRequestId) return;
+
+      final pageResult = results[0] as MedicinePage;
+      final summary = results[1] as InventorySummary;
+
+      if (_page > pageResult.totalPages) {
+        _page = pageResult.totalPages;
+        await _load(query: q);
+        return;
+      }
+
       setState(() {
-        _meds = list;
+        _meds = pageResult.items;
+        _totalCount = pageResult.totalCount;
+        _totalPages = pageResult.totalPages;
+        _summary = summary;
         _loading = false;
       });
+
+      if (_vScrollCtrl.hasClients) {
+        _vScrollCtrl.jumpTo(0);
+      }
+    } catch (e) {
+      if (!mounted || requestId != _loadRequestId) return;
+      setState(() => _loading = false);
+      showError(context, 'Failed to load inventory: $e');
+    }
+  }
+
+  void _goToPage(int page) {
+    final clamped = page.clamp(1, _totalPages);
+    if (clamped == _page) return;
+    setState(() => _page = clamped);
+    _load();
+  }
+
+  void _changePageSize(int newSize) {
+    if (newSize == _pageSize) return;
+    setState(() {
+      _pageSize = newSize;
+      _page = 1;
+    });
+    _load(resetPage: true);
   }
 
   void _toggleInactiveView(bool showInactive) {
     if (_showInactive == showInactive) return;
-    setState(() => _showInactive = showInactive);
-    _load(_searchCtrl.text);
+    _searchDebounce?.cancel();
+    setState(() {
+      _showInactive = showInactive;
+      _page = 1;
+    });
+    _load(resetPage: true);
   }
 
   void _openForm([Medicine? med]) => showDialog(
         context: context,
         builder: (_) => _MedicineForm(
           medicine: med,
-          onSaved: () => _load(_searchCtrl.text),
+          medicineService: _svc,
+          onSaved: () => _load(),
         ),
       );
+
+  void _openLabelPrint(Medicine m) => showDialog(
+        context: context,
+        builder: (_) => LabelDesignScreen(medicine: m),
+      );
+
+  void _openRestock(Medicine m) => showDialog(
+        context: context,
+        builder: (_) => _RestockDialog(
+          medicine: m,
+          medicineService: _svc,
+          onSaved: () => _load(),
+        ),
+      );
+
+  void _showProductActions(Medicine m) {
+    showDialog(
+      context: context,
+      builder: (dialogCtx) => _ProductActionsDialog(
+        medicine: m,
+        showInactive: _showInactive,
+        onEdit: () {
+          Navigator.pop(dialogCtx);
+          _openForm(m);
+        },
+        onLabelPrint: () {
+          Navigator.pop(dialogCtx);
+          _openLabelPrint(m);
+        },
+        onRestock: () {
+          Navigator.pop(dialogCtx);
+          _openRestock(m);
+        },
+        onToggleActive: () {
+          Navigator.pop(dialogCtx);
+          if (_showInactive) {
+            _activate(m);
+          } else {
+            _deactivate(m);
+          }
+        },
+      ),
+    );
+  }
 
   Future<void> _openCategoryManager() async {
     final result = await showDialog<CategoryManagerResult>(
@@ -124,7 +318,7 @@ class _MedicineScreenState extends State<MedicineScreen> {
       builder: (_) => const CategoryManagerDialog(),
     );
     if (result?.changed == true && mounted) {
-      _load(_searchCtrl.text);
+      _load();
     }
   }
 
@@ -207,7 +401,7 @@ class _MedicineScreenState extends State<MedicineScreen> {
       await _svc.activate(m.id!);
       if (mounted) {
         showSuccess(context, '${m.name} has been activated.');
-        _load(_searchCtrl.text);
+        _load();
       }
     }
   }
@@ -217,10 +411,10 @@ class _MedicineScreenState extends State<MedicineScreen> {
     final dateFmt = DateFormat('dd MMM yyyy');
     final fmt = NumberFormat('#,##0.00');
 
-    final totalItems = _meds.length;
-    final totalUnits = _meds.fold(0, (s, m) => s + m.stock);
-    final totalValue = _meds.fold(0.0, (s, m) => s + m.totalValue);
-    final lowStockCount = _meds.where((m) => m.isLowStock).length;
+    final totalItems = _summary.totalProducts;
+    final totalUnits = _summary.totalUnits;
+    final totalValue = _summary.totalValue;
+    final lowStockCount = _summary.lowStockCount;
 
     return Column(children: [
       // ── Top bar ────────────────────────────────────────────────────────────
@@ -302,8 +496,21 @@ class _MedicineScreenState extends State<MedicineScreen> {
                       prefixIcon: Icon(Icons.search, size: 18),
                       isDense: true,
                     ),
-                    onChanged: _load,
+                    onChanged: _onSearchChanged,
+                    onSubmitted: (q) {
+                      _searchDebounce?.cancel();
+                      _load(query: q, resetPage: true);
+                    },
                   ),
+                ),
+
+                IconButton(
+                  tooltip: 'Refresh inventory',
+                  onPressed: () {
+                    _searchDebounce?.cancel();
+                    _load();
+                  },
+                  icon: const Icon(Icons.refresh, size: 20),
                 ),
 
                 OutlinedButton.icon(
@@ -332,217 +539,81 @@ class _MedicineScreenState extends State<MedicineScreen> {
                 ? const Center(
                     child: Text('No Products found.',
                         style: TextStyle(color: AppTheme.textSub)))
-                : Scrollbar(
-                    controller: _vScrollCtrl,
-                    thumbVisibility: true,
-                    child: SingleChildScrollView(
-                        controller: _vScrollCtrl,
-                        padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-                        child: Card(
-                          child: Scrollbar(
-                            controller: _hScrollCtrl,
-                            thumbVisibility: true,
-                            notificationPredicate: (notif) => notif.depth == 0,
-                            child: SingleChildScrollView(
-                                controller: _hScrollCtrl,
+                : Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Card(
+                      clipBehavior: Clip.antiAlias,
+                      margin: EdgeInsets.zero,
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          final colWidths =
+                              _computeColumnWidths(constraints.maxWidth);
+                          final tableWidth =
+                              colWidths.fold<double>(0, (s, w) => s + w);
+
+                          return Column(
+                            children: [
+                              // Frozen header synchronized horizontally with table body
+                              SingleChildScrollView(
+                                controller: _hHeaderScrollCtrl,
                                 scrollDirection: Axis.horizontal,
-                                padding: const EdgeInsets.only(bottom: 12),
-                                child: ConstrainedBox(
-                                    constraints: BoxConstraints(
-                                      minWidth:
-                                          MediaQuery.of(context).size.width -
-                                              32,
+                                physics: const ClampingScrollPhysics(),
+                                child: SizedBox(
+                                  width: tableWidth,
+                                  child: _buildTableHeader(colWidths),
+                                ),
+                              ),
+                              const Divider(height: 1),
+
+                              // Vertically scrollable body
+                              Expanded(
+                                child: Scrollbar(
+                                  controller: _vScrollCtrl,
+                                  thumbVisibility: true,
+                                  notificationPredicate: (notif) =>
+                                      notif.metrics.axis == Axis.vertical,
+                                  child: Scrollbar(
+                                    controller: _hScrollCtrl,
+                                    thumbVisibility: true,
+                                    notificationPredicate: (notif) =>
+                                        notif.metrics.axis == Axis.horizontal,
+                                    child: SingleChildScrollView(
+                                      controller: _hScrollCtrl,
+                                      scrollDirection: Axis.horizontal,
+                                      physics: const ClampingScrollPhysics(),
+                                      child: SizedBox(
+                                        width: tableWidth,
+                                        child: ListView.builder(
+                                          controller: _vScrollCtrl,
+                                          padding:
+                                              const EdgeInsets.only(bottom: 12),
+                                          itemCount: _meds.length,
+                                          itemExtent: _rowHeight,
+                                          itemBuilder: (context, index) =>
+                                              _buildTableRow(
+                                            _meds[index],
+                                            colWidths,
+                                            dateFmt,
+                                            fmt,
+                                          ),
+                                        ),
+                                      ),
                                     ),
-                                    child: DataTable(
-                                      headingRowColor: WidgetStateProperty.all(
-                                          AppTheme.primary.withOpacity(0.06)),
-                                      columns: const [
-                                        DataColumn(label: Text('Brand Name')),
-                                        DataColumn(label: Text('Drug Name')),
-                                        DataColumn(label: Text('Category')),
-                                        DataColumn(label: Text('Barcode')),
-                                        DataColumn(label: Text('Price')),
-                                        DataColumn(label: Text('Stock')),
-                                        DataColumn(label: Text('W_Limit')),
-                                        DataColumn(label: Text('Stock_v')),
-                                        DataColumn(label: Text('Expiry')),
-                                        DataColumn(label: Text('Actions')),
-                                      ],
-                                      rows: _meds.map((m) {
-                                        final stockColor = m.isLowStock
-                                            ? AppTheme.danger
-                                            : AppTheme.textMain;
-                                        return DataRow(cells: [
-                                          DataCell(Text(m.name,
-                                              style: const TextStyle(
-                                                  fontWeight:
-                                                      FontWeight.w500))),
-                                          DataCell(Text(
-                                              m.drugName.isEmpty
-                                                  ? '—'
-                                                  : m.drugName,
-                                              style: TextStyle(
-                                                  color: m.drugName.isEmpty
-                                                      ? AppTheme.textSub
-                                                      : AppTheme.textMain))),
-                                          DataCell(Container(
-                                            padding: const EdgeInsets.symmetric(
-                                                horizontal: 8, vertical: 3),
-                                            decoration: BoxDecoration(
-                                              color: AppTheme.primary
-                                                  .withOpacity(0.08),
-                                              borderRadius:
-                                                  BorderRadius.circular(12),
-                                            ),
-                                            child: Text(m.category,
-                                                style: const TextStyle(
-                                                    fontSize: 12,
-                                                    color: AppTheme.primary)),
-                                          )),
-                                          DataCell(m.barcode == null ||
-                                                  m.barcode!.isEmpty
-                                              ? const Text('—',
-                                                  style: TextStyle(
-                                                      color: AppTheme.textSub))
-                                              : Row(children: [
-                                                  const Icon(Icons.qr_code,
-                                                      size: 14,
-                                                      color: AppTheme.textSub),
-                                                  const SizedBox(width: 4),
-                                                  Text(m.barcode!,
-                                                      style: const TextStyle(
-                                                          fontSize: 12,
-                                                          fontFamily:
-                                                              'monospace')),
-                                                ])),
-                                          DataCell(Text(
-                                              'Rs. ${m.price.toStringAsFixed(2)}')),
-                                          DataCell(Row(children: [
-                                            Text('${m.stock}',
-                                                style: TextStyle(
-                                                    color: stockColor,
-                                                    fontWeight:
-                                                        FontWeight.w600)),
-                                            if (m.isLowStock) ...[
-                                              const SizedBox(width: 4),
-                                              const Icon(Icons.warning_amber,
-                                                  size: 14,
-                                                  color: AppTheme.warning),
-                                            ],
-                                          ])),
-                                          DataCell(Container(
-                                            padding: const EdgeInsets.symmetric(
-                                                horizontal: 8, vertical: 3),
-                                            decoration: BoxDecoration(
-                                              color: AppTheme.warning
-                                                  .withOpacity(0.10),
-                                              borderRadius:
-                                                  BorderRadius.circular(12),
-                                            ),
-                                            child: Text(
-                                                '≤ ${m.stockWarningLimit}',
-                                                style: const TextStyle(
-                                                    fontSize: 12,
-                                                    color: AppTheme.warning,
-                                                    fontWeight:
-                                                        FontWeight.w600)),
-                                          )),
-                                          DataCell(Text(
-                                              'Rs. ${fmt.format(m.totalValue)}',
-                                              style: const TextStyle(
-                                                  fontWeight: FontWeight.w500,
-                                                  color: AppTheme.textMain))),
-                                          DataCell(m.expiryDate == null
-                                              ? const Text('—')
-                                              : Text(
-                                                  dateFmt.format(m.expiryDate!),
-                                                  style: TextStyle(
-                                                    color: m.isExpiringSoon
-                                                        ? AppTheme.danger
-                                                        : AppTheme.textMain,
-                                                    fontWeight: m.isExpiringSoon
-                                                        ? FontWeight.w600
-                                                        : FontWeight.normal,
-                                                  ))),
-                                          DataCell(Row(
-                                              children: _showInactive
-                                                  ? [
-                                                      IconButton(
-                                                        icon: const Icon(
-                                                            Icons.restore,
-                                                            size: 18,
-                                                            color: AppTheme
-                                                                .success),
-                                                        tooltip: 'Activate',
-                                                        onPressed: () =>
-                                                            _activate(m),
-                                                      ),
-                                                    ]
-                                                  : [
-                                                      IconButton(
-                                                        icon: const Icon(
-                                                            Icons.edit_outlined,
-                                                            size: 18,
-                                                            color: AppTheme
-                                                                .primary),
-                                                        tooltip: 'Edit',
-                                                        onPressed: () =>
-                                                            _openForm(m),
-                                                      ),
-                                                      IconButton(
-                                                        icon: const Icon(
-                                                            Icons.label_outline,
-                                                            size: 18,
-                                                            color: AppTheme
-                                                                .secondary),
-                                                        tooltip: 'Print Label',
-                                                        onPressed: () =>
-                                                            showDialog(
-                                                          context: context,
-                                                          builder: (_) =>
-                                                              LabelDesignScreen(
-                                                                  medicine: m),
-                                                        ),
-                                                      ),
-                                                      IconButton(
-                                                        icon: const Icon(
-                                                            Icons
-                                                                .add_box_outlined,
-                                                            size: 18,
-                                                            color: AppTheme
-                                                                .success),
-                                                        tooltip: 'Restock',
-                                                        onPressed: () =>
-                                                            showDialog(
-                                                          context: context,
-                                                          builder: (_) =>
-                                                              _RestockDialog(
-                                                            medicine: m,
-                                                            onSaved: _load,
-                                                          ),
-                                                        ),
-                                                      ),
-                                                      IconButton(
-                                                        icon: const Icon(
-                                                            Icons
-                                                                .delete_outline,
-                                                            size: 18,
-                                                            color: AppTheme
-                                                                .danger),
-                                                        tooltip: 'Deactivate',
-                                                        onPressed: () =>
-                                                            _deactivate(m),
-                                                      ),
-                                                    ])),
-                                        ]);
-                                      }).toList(),
-                                    ))),
-                          ),
-                        ))),
+                                  ),
+                                ),
+                              ),
+                              const Divider(height: 1),
+                              _buildPaginationBar(),
+                            ],
+                          );
+                        },
+                      ),
+                    ),
+                  ),
       ),
 
       // ── Inventory Summary Footer ────────────────────────────────────────────
-      if (!_loading && _meds.isNotEmpty)
+      if (!_loading && _totalCount > 0)
         Container(
           decoration: BoxDecoration(
             color: Colors.white,
@@ -619,6 +690,576 @@ class _MedicineScreenState extends State<MedicineScreen> {
         ),
     ]);
   }
+
+  List<double> _computeColumnWidths(double availableWidth) {
+    final totalMinWidth = _columns.fold<double>(0, (s, c) => s + c.minWidth);
+    final extra = availableWidth - totalMinWidth;
+    if (extra <= 0) {
+      return _columns.map((c) => c.minWidth).toList();
+    }
+    final totalFlex = _columns.fold<double>(0, (s, c) => s + c.flex);
+    if (totalFlex <= 0) {
+      return _columns.map((c) => c.minWidth).toList();
+    }
+    return _columns
+        .map((c) => c.minWidth + (c.flex > 0 ? extra * (c.flex / totalFlex) : 0))
+        .toList();
+  }
+
+  Widget _buildTableHeader(List<double> colWidths) {
+    final headerBg = Color.alphaBlend(
+      AppTheme.primary.withValues(alpha: 0.06),
+      Colors.white,
+    );
+    return Container(
+      height: 48,
+      color: headerBg,
+      child: Row(
+        children: List.generate(_columns.length, (i) {
+          return _tableCell(
+            width: colWidths[i],
+            child: Text(
+              _columns[i].label,
+              overflow: TextOverflow.ellipsis,
+              maxLines: 1,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: AppTheme.textMain,
+              ),
+            ),
+          );
+        }),
+      ),
+    );
+  }
+
+  Widget _buildPaginationBar() {
+    final start = _totalCount == 0 ? 0 : ((_page - 1) * _pageSize) + 1;
+    final end = ((_page - 1) * _pageSize) + _meds.length;
+
+    return Container(
+      color: Colors.grey[50],
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 12,
+        runSpacing: 8,
+        children: [
+          Text(
+            'Showing $start–$end of $_totalCount products',
+            style: const TextStyle(
+              fontSize: 12,
+              color: AppTheme.textSub,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('Rows:',
+                  style: TextStyle(fontSize: 12, color: AppTheme.textSub)),
+              const SizedBox(width: 6),
+              DropdownButton<int>(
+                value: _pageSize,
+                isDense: true,
+                underline: const SizedBox.shrink(),
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: AppTheme.textMain,
+                  fontWeight: FontWeight.w600,
+                ),
+                items: _pageSizeOptions
+                    .map((n) => DropdownMenuItem(value: n, child: Text('$n')))
+                    .toList(),
+                onChanged: (v) {
+                  if (v != null) _changePageSize(v);
+                },
+              ),
+              const SizedBox(width: 12),
+              IconButton(
+                tooltip: 'First page',
+                icon: const Icon(Icons.first_page, size: 18),
+                visualDensity: VisualDensity.compact,
+                onPressed: _page > 1 ? () => _goToPage(1) : null,
+              ),
+              IconButton(
+                tooltip: 'Previous page',
+                icon: const Icon(Icons.chevron_left, size: 18),
+                visualDensity: VisualDensity.compact,
+                onPressed: _page > 1 ? () => _goToPage(_page - 1) : null,
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Text(
+                  'Page $_page of $_totalPages',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppTheme.textMain,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Next page',
+                icon: const Icon(Icons.chevron_right, size: 18),
+                visualDensity: VisualDensity.compact,
+                onPressed: _page < _totalPages ? () => _goToPage(_page + 1) : null,
+              ),
+              IconButton(
+                tooltip: 'Last page',
+                icon: const Icon(Icons.last_page, size: 18),
+                visualDensity: VisualDensity.compact,
+                onPressed:
+                    _page < _totalPages ? () => _goToPage(_totalPages) : null,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTableRow(
+    Medicine m,
+    List<double> colWidths,
+    DateFormat dateFmt,
+    NumberFormat fmt,
+  ) {
+    final stockColor = m.isLowStock ? AppTheme.danger : AppTheme.textMain;
+
+    return Material(
+      color: Colors.white,
+      child: InkWell(
+        onDoubleTap: () => _showProductActions(m),
+        hoverColor: AppTheme.primary.withValues(alpha: 0.03),
+        splashColor: AppTheme.primary.withValues(alpha: 0.06),
+        child: Container(
+          height: _rowHeight,
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(color: Colors.grey[200]!),
+            ),
+          ),
+          child: Row(
+            children: [
+              _tableCell(
+                width: colWidths[0],
+                child: Text(
+                  m.name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w500),
+                ),
+              ),
+              _tableCell(
+                width: colWidths[1],
+                child: Text(
+                  m.drugName.isEmpty ? '—' : m.drugName,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color:
+                        m.drugName.isEmpty ? AppTheme.textSub : AppTheme.textMain,
+                  ),
+                ),
+              ),
+              _tableCell(
+                width: colWidths[2],
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: AppTheme.primary.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      m.category,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppTheme.primary,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              _tableCell(
+                width: colWidths[3],
+                child: m.barcode == null || m.barcode!.isEmpty
+                    ? const Text('—',
+                        style: TextStyle(color: AppTheme.textSub))
+                    : Row(
+                        children: [
+                          const Icon(Icons.qr_code,
+                              size: 14, color: AppTheme.textSub),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              m.barcode!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontFamily: 'monospace',
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
+              _tableCell(
+                width: colWidths[4],
+                child: Text(
+                  'Rs. ${m.price.toStringAsFixed(2)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              _tableCell(
+                width: colWidths[5],
+                child: Row(
+                  children: [
+                    Text(
+                      '${m.stock}',
+                      style: TextStyle(
+                        color: stockColor,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if (m.isLowStock) ...[
+                      const SizedBox(width: 4),
+                      const Icon(Icons.warning_amber,
+                          size: 14, color: AppTheme.warning),
+                    ],
+                  ],
+                ),
+              ),
+              _tableCell(
+                width: colWidths[6],
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: AppTheme.warning.withValues(alpha: 0.10),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      '≤ ${m.stockWarningLimit}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppTheme.warning,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              _tableCell(
+                width: colWidths[7],
+                child: Text(
+                  'Rs. ${fmt.format(m.totalValue)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w500,
+                    color: AppTheme.textMain,
+                  ),
+                ),
+              ),
+              _tableCell(
+                width: colWidths[8],
+                child: m.expiryDate == null
+                    ? const Text('—')
+                    : Text(
+                        dateFmt.format(m.expiryDate!),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: m.isExpiringSoon
+                              ? AppTheme.danger
+                              : AppTheme.textMain,
+                          fontWeight: m.isExpiringSoon
+                              ? FontWeight.w600
+                              : FontWeight.normal,
+                        ),
+                      ),
+              ),
+              _tableCell(
+                width: colWidths[9],
+                padding: const EdgeInsets.only(left: 8, right: 12),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: _showInactive
+                      ? [
+                          _rowActionIcon(
+                            icon: Icons.restore,
+                            color: AppTheme.success,
+                            tooltip: 'Activate',
+                            onPressed: () => _activate(m),
+                          ),
+                        ]
+                      : [
+                          _rowActionIcon(
+                            icon: Icons.edit_outlined,
+                            color: AppTheme.primary,
+                            tooltip: 'Edit',
+                            onPressed: () => _openForm(m),
+                          ),
+                          _rowActionIcon(
+                            icon: Icons.label_outline,
+                            color: AppTheme.secondary,
+                            tooltip: 'Print Label',
+                            onPressed: () => _openLabelPrint(m),
+                          ),
+                          _rowActionIcon(
+                            icon: Icons.add_box_outlined,
+                            color: AppTheme.success,
+                            tooltip: 'Restock',
+                            onPressed: () => _openRestock(m),
+                          ),
+                          _rowActionIcon(
+                            icon: Icons.delete_outline,
+                            color: AppTheme.danger,
+                            tooltip: 'Deactivate',
+                            onPressed: () => _deactivate(m),
+                          ),
+                        ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _rowActionIcon({
+    required IconData icon,
+    required Color color,
+    required String tooltip,
+    required VoidCallback onPressed,
+  }) {
+    return IconButton(
+      constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+      padding: EdgeInsets.zero,
+      visualDensity: VisualDensity.compact,
+      style: IconButton.styleFrom(
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      icon: Icon(icon, size: 18, color: color),
+      tooltip: tooltip,
+      onPressed: onPressed,
+    );
+  }
+
+  Widget _tableCell({
+    required double width,
+    required Widget child,
+    EdgeInsetsGeometry padding =
+        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+  }) {
+    return SizedBox(
+      width: width,
+      child: Padding(
+        padding: padding,
+        child: child,
+      ),
+    );
+  }
+}
+
+class _ProductActionsDialog extends StatelessWidget {
+  final Medicine medicine;
+  final bool showInactive;
+  final VoidCallback onEdit;
+  final VoidCallback onLabelPrint;
+  final VoidCallback onRestock;
+  final VoidCallback onToggleActive;
+
+  const _ProductActionsDialog({
+    required this.medicine,
+    required this.showInactive,
+    required this.onEdit,
+    required this.onLabelPrint,
+    required this.onRestock,
+    required this.onToggleActive,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final subtitleParts = <String>[
+      if (medicine.drugName.isNotEmpty) medicine.drugName,
+      if (medicine.category.isNotEmpty) medicine.category,
+      'Rs. ${medicine.price.toStringAsFixed(2)}',
+      'Stock: ${medicine.stock}',
+    ];
+
+    return AlertDialog(
+      titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
+      contentPadding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      title: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: AppTheme.primary.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: const Icon(Icons.medication_outlined,
+                color: AppTheme.primary, size: 20),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  medicine.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitleParts.join('  ·  '),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      fontSize: 12,
+                      color: AppTheme.textSub,
+                      fontWeight: FontWeight.normal),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: 360,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _ProductActionTile(
+              icon: Icons.edit_outlined,
+              color: AppTheme.primary,
+              label: 'Edit',
+              subtitle: 'Update product details, price, or expiry',
+              onTap: onEdit,
+            ),
+            const SizedBox(height: 6),
+            _ProductActionTile(
+              icon: Icons.label_outline,
+              color: AppTheme.secondary,
+              label: 'Label Print',
+              subtitle: 'Design and print barcode label',
+              onTap: onLabelPrint,
+            ),
+            const SizedBox(height: 6),
+            _ProductActionTile(
+              icon: Icons.add_box_outlined,
+              color: AppTheme.success,
+              label: 'Restock',
+              subtitle: 'Add incoming stock quantity',
+              onTap: onRestock,
+            ),
+            const SizedBox(height: 6),
+            _ProductActionTile(
+              icon: showInactive ? Icons.restore : Icons.delete_outline,
+              color: showInactive ? AppTheme.success : AppTheme.danger,
+              label: showInactive ? 'Activate' : 'Deactivate',
+              subtitle: showInactive
+                  ? 'Restore product to active inventory'
+                  : 'Remove from searches and new bills',
+              onTap: onToggleActive,
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Close'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ProductActionTile extends StatelessWidget {
+  final IconData icon;
+  final Color color;
+  final String label;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  const _ProductActionTile({
+    required this.icon,
+    required this.color,
+    required this.label,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: color.withValues(alpha: 0.05),
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Icon(icon, size: 18, color: color),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: color,
+                      ),
+                    ),
+                    Text(
+                      subtitle,
+                      style: const TextStyle(
+                          fontSize: 11, color: AppTheme.textSub),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right, size: 18, color: color),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 // ── Footer helpers ─────────────────────────────────────────────────────────────
@@ -654,8 +1295,13 @@ Widget _footerDivider() =>
 // ── Add / Edit form dialog ─────────────────────────────────────────────────────
 class _MedicineForm extends StatefulWidget {
   final Medicine? medicine;
+  final MedicineService? medicineService;
   final VoidCallback onSaved;
-  const _MedicineForm({this.medicine, required this.onSaved});
+  const _MedicineForm({
+    this.medicine,
+    this.medicineService,
+    required this.onSaved,
+  });
   @override
   State<_MedicineForm> createState() => _MedicineFormState();
 }
@@ -697,7 +1343,7 @@ class _ViewToggleBtn extends StatelessWidget {
 
 class _MedicineFormState extends State<_MedicineForm> {
   final _formKey = GlobalKey<FormState>();
-  final _svc = MedicineService();
+  late final MedicineService _svc = widget.medicineService ?? MedicineService();
   final _catSvc = CategoryService();
   final _barcodeFocus = FocusNode();
   bool _generatingBarcode = false;
@@ -1264,15 +1910,20 @@ class _MedicineFormState extends State<_MedicineForm> {
 
 class _RestockDialog extends StatefulWidget {
   final Medicine medicine;
+  final MedicineService? medicineService;
   final VoidCallback onSaved;
-  const _RestockDialog({required this.medicine, required this.onSaved});
+  const _RestockDialog({
+    required this.medicine,
+    this.medicineService,
+    required this.onSaved,
+  });
   @override
   State<_RestockDialog> createState() => _RestockDialogState();
 }
 
 class _RestockDialogState extends State<_RestockDialog> {
   final _formKey = GlobalKey<FormState>();
-  final _svc = MedicineService();
+  late final MedicineService _svc = widget.medicineService ?? MedicineService();
   final _qty = TextEditingController();
   final _cost = TextEditingController();
   final _supplier = TextEditingController();

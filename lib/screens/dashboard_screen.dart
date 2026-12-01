@@ -27,6 +27,7 @@ class DashboardScreen extends StatefulWidget {
 
 class _DashboardScreenState extends State<DashboardScreen> {
   int _selected = 0;
+  final Set<int> _visitedTabs = {0};
   bool _sidebarCollapsed = false;
 
   // ── Stats loaded for home page ────────
@@ -75,24 +76,33 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final ms = MedicineService();
     final bs = BillingService();
     // final cs  = ClaimService();
-    final all = await ms.getAll();
-    final low = await ms.getLowStock();
-    final exp = await ms.getExpiringSoon();
-    final bills = await bs.getAllBills();
-    final todaySales = await bs.getTodaySales();
-    final monthlyIncome = await bs.getMonthlySales();
+    final results = await Future.wait([
+      ms.getInventorySummary(active: true),
+      ms.getLowStock(),
+      ms.getExpiringSoon(),
+      bs.getAllBills(),
+      bs.getTodaySales(),
+      bs.getMonthlySales(),
+    ]);
     // final claims = await cs.getAllClaims();
 
     if (!mounted) return;
+    final summary = results[0] as InventorySummary;
+    final low = results[1] as List<Medicine>;
+    final exp = results[2] as List<Medicine>;
+    final bills = results[3] as List<Bill>;
+    final todaySales = results[4] as double;
+    final monthlyIncome = results[5] as double;
+
     setState(() {
-      _totalMeds = all.length;
+      _totalMeds = summary.totalProducts;
       _lowStock = low.length;
       _expiringSoon = exp.length;
       _totalBills = bills.length;
       _todaySales = todaySales;
       _monthlyIncome = monthlyIncome;
       // _totalClaims   = claims.length;
-      _inventoryValue = all.fold(0.0, (s, m) => s + m.totalValue);
+      _inventoryValue = summary.totalValue;
       _lowStockList = low.take(5).toList();
       _expiringList = exp.take(5).toList();
       _recentBills = bills.take(6).toList();
@@ -252,7 +262,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       child: InkWell(
                         borderRadius: BorderRadius.circular(10),
                         onTap: () {
-                          setState(() => _selected = i);
+                          setState(() {
+                            _selected = i;
+                            _visitedTabs.add(i);
+                          });
                           if (i == 0) _loadStats();
                         },
                         child: AnimatedContainer(
@@ -414,25 +427,35 @@ class _DashboardScreenState extends State<DashboardScreen> {
         // MAIN CONTENT
         // ════════════════════════════════════
         Expanded(
-          child: _selected == 0
-              ? _DashboardHome(
-                  greeting: greeting,
-                  totalMeds: _totalMeds,
-                  lowStock: _lowStock,
-                  expiringSoon: _expiringSoon,
-                  totalBills: _totalBills,
-                  totalClaims: _totalClaims,
-                  todaySales: _todaySales,
-                  monthlyIncome: _monthlyIncome,
-                  inventoryValue: _inventoryValue,
-                  expiringList: _expiringList,
-                  lowStockList: _lowStockList,
-                  recentBills: _recentBills,
-                  loading: _loadingStats,
-                  onNavigate: (i) => setState(() => _selected = i),
-                  onRefresh: _loadStats,
-                )
-              : _pages[_selected],
+          child: IndexedStack(
+            index: _selected,
+            children: [
+              _DashboardHome(
+                greeting: greeting,
+                totalMeds: _totalMeds,
+                lowStock: _lowStock,
+                expiringSoon: _expiringSoon,
+                totalBills: _totalBills,
+                totalClaims: _totalClaims,
+                todaySales: _todaySales,
+                monthlyIncome: _monthlyIncome,
+                inventoryValue: _inventoryValue,
+                expiringList: _expiringList,
+                lowStockList: _lowStockList,
+                recentBills: _recentBills,
+                loading: _loadingStats,
+                onNavigate: (i) => setState(() {
+                  _selected = i;
+                  _visitedTabs.add(i);
+                }),
+                onRefresh: _loadStats,
+              ),
+              for (int i = 1; i < _pages.length; i++)
+                _visitedTabs.contains(i)
+                    ? _pages[i]
+                    : const SizedBox.shrink(),
+            ],
+          ),
         ),
       ]),
     );

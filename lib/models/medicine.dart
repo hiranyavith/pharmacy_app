@@ -23,20 +23,26 @@ class Medicine {
     required this.isActive, // ← NEW
   });
 
-  factory Medicine.fromMap(Map<String, dynamic> m) => Medicine(
-      id: int.tryParse(m['id']?.toString() ?? ''),
-      name: m['name'] ?? '',
-      drugName: m['drug_name']?.toString() ?? '',
-      category: m['category'] ?? '',
-      price: double.tryParse(m['price']?.toString() ?? '0') ?? 0,
-      stock: int.tryParse(m['stock']?.toString() ?? '0') ?? 0,
-      stockWarningLimit:
-          int.tryParse(m['stock_warning_limit']?.toString() ?? '10') ?? 10,
-      barcode: m['barcode']?.toString(), // ← NEW
-      expiryDate: m['expiry_date'] != null && m['expiry_date'] != ''
-          ? DateTime.tryParse(m['expiry_date'].toString())
-          : null,
-      isActive: m['is_active'] == 1 || m['is_active'] == true);
+  factory Medicine.fromMap(Map<String, dynamic> m) {
+    final activeRaw = m['is_active'];
+    return Medicine(
+        id: int.tryParse(m['id']?.toString() ?? ''),
+        name: m['name'] ?? '',
+        drugName: m['drug_name']?.toString() ?? '',
+        category: m['category'] ?? '',
+        price: double.tryParse(m['price']?.toString() ?? '0') ?? 0,
+        stock: int.tryParse(m['stock']?.toString() ?? '0') ?? 0,
+        stockWarningLimit:
+            int.tryParse(m['stock_warning_limit']?.toString() ?? '10') ?? 10,
+        barcode: m['barcode']?.toString(), // ← NEW
+        expiryDate: m['expiry_date'] != null && m['expiry_date'] != ''
+            ? DateTime.tryParse(m['expiry_date'].toString())
+            : null,
+        isActive: activeRaw == 1 ||
+            activeRaw == true ||
+            activeRaw?.toString() == '1' ||
+            activeRaw?.toString().toLowerCase() == 'true');
+  }
 
   Map<String, dynamic> toMap() => {
         'name': name,

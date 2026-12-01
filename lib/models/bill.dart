@@ -78,7 +78,11 @@ class Bill {
   final PaymentType paymentType;
   final String customerName;
   final DateTime createdAt;
+  final int editCount;
+  final DateTime? lastEditedAt;
   List<BillItem> items;
+
+  bool get isEdited => editCount > 0;
 
   Bill({
     required this.id,
@@ -92,6 +96,8 @@ class Bill {
     this.paymentType = PaymentType.cash,
     this.customerName = '',
     required this.createdAt,
+    this.editCount = 0,
+    this.lastEditedAt,
     this.items = const [],
   });
 
@@ -119,6 +125,10 @@ class Bill {
         customerName: m['customer_name'] ?? '',
         createdAt: DateTime.tryParse(m['created_at']?.toString() ?? '') ??
             DateTime.now(),
+        editCount: int.tryParse(m['edit_count']?.toString() ?? '0') ?? 0,
+        lastEditedAt: m['last_edited_at'] == null
+            ? null
+            : DateTime.tryParse(m['last_edited_at'].toString()),
       );
 
   Bill copyWith({
@@ -127,6 +137,8 @@ class Bill {
     DiscountType? discountType,
     double? subtotal,
     double? total,
+    int? editCount,
+    DateTime? lastEditedAt,
   }) =>
       Bill(
         id: id,
@@ -136,11 +148,140 @@ class Bill {
         change: change,
         paymentType: paymentType,
         customerName: customerName,
+        editCount: editCount ?? this.editCount,
+        lastEditedAt: lastEditedAt ?? this.lastEditedAt,
         items: items ?? this.items,
         discount: discount ?? this.discount,
         discountType: discountType ?? this.discountType,
         subtotal: subtotal ?? this.subtotal,
         total: total ?? this.total,
+      );
+}
+
+/// Snapshot line item belonging to an edited bill record ('before' or 'after').
+class EditedBillItem {
+  final int id;
+  final int editedBillId;
+  final String snapshotType; // 'before' or 'after'
+  final int? medicineId;
+  final String medName;
+  final String drugName;
+  final int quantity;
+  final double unitPrice;
+  final double lineTotal;
+  final double mrp;
+
+  EditedBillItem({
+    required this.id,
+    required this.editedBillId,
+    required this.snapshotType,
+    required this.medicineId,
+    required this.medName,
+    this.drugName = '',
+    required this.quantity,
+    required this.unitPrice,
+    required this.lineTotal,
+    this.mrp = 0,
+  });
+
+  factory EditedBillItem.fromMap(Map<String, dynamic> m) => EditedBillItem(
+        id: int.tryParse(m['id']?.toString() ?? '0') ?? 0,
+        editedBillId:
+            int.tryParse(m['edited_bill_id']?.toString() ?? '0') ?? 0,
+        snapshotType: m['snapshot_type']?.toString() ?? 'before',
+        medicineId: m['medicine_id'] == null
+            ? null
+            : int.tryParse(m['medicine_id'].toString()),
+        medName: m['med_name']?.toString() ?? '',
+        drugName: m['drug_name']?.toString() ?? '',
+        quantity: int.tryParse(m['quantity']?.toString() ?? '0') ?? 0,
+        unitPrice: double.tryParse(m['unit_price']?.toString() ?? '0') ?? 0,
+        lineTotal: double.tryParse(m['line_total']?.toString() ?? '0') ?? 0,
+        mrp: double.tryParse(m['mrp']?.toString() ?? '0') ?? 0,
+      );
+}
+
+/// Audit log record created whenever an existing bill is edited.
+class EditedBill {
+  final int id;
+  final int billId;
+  final String invoiceNo;
+  final int editNumber;
+  final double oldSubtotal;
+  final double oldDiscount;
+  final DiscountType oldDiscountType;
+  final double oldTotal;
+  final double newSubtotal;
+  final double newDiscount;
+  final DiscountType newDiscountType;
+  final double newTotal;
+  final String editReason;
+  final String editedBy;
+  final DateTime editedAt;
+  List<EditedBillItem> beforeItems;
+  List<EditedBillItem> afterItems;
+
+  EditedBill({
+    required this.id,
+    required this.billId,
+    required this.invoiceNo,
+    required this.editNumber,
+    required this.oldSubtotal,
+    required this.oldDiscount,
+    this.oldDiscountType = DiscountType.rs,
+    required this.oldTotal,
+    required this.newSubtotal,
+    required this.newDiscount,
+    this.newDiscountType = DiscountType.rs,
+    required this.newTotal,
+    this.editReason = '',
+    this.editedBy = '',
+    required this.editedAt,
+    this.beforeItems = const [],
+    this.afterItems = const [],
+  });
+
+  double get oldDiscountAmount {
+    if (oldDiscountType == DiscountType.percent) {
+      return (oldSubtotal * oldDiscount / 100).clamp(0, oldSubtotal);
+    }
+    return oldDiscount.clamp(0, oldSubtotal);
+  }
+
+  double get newDiscountAmount {
+    if (newDiscountType == DiscountType.percent) {
+      return (newSubtotal * newDiscount / 100).clamp(0, newSubtotal);
+    }
+    return newDiscount.clamp(0, newSubtotal);
+  }
+
+  double get totalDiff => newTotal - oldTotal;
+
+  factory EditedBill.fromMap(Map<String, dynamic> m) => EditedBill(
+        id: int.tryParse(m['id']?.toString() ?? '0') ?? 0,
+        billId: int.tryParse(m['bill_id']?.toString() ?? '0') ?? 0,
+        invoiceNo: m['invoice_no']?.toString() ?? '',
+        editNumber: int.tryParse(m['edit_number']?.toString() ?? '1') ?? 1,
+        oldSubtotal:
+            double.tryParse(m['old_subtotal']?.toString() ?? '0') ?? 0,
+        oldDiscount:
+            double.tryParse(m['old_discount']?.toString() ?? '0') ?? 0,
+        oldDiscountType: (m['old_discount_type'] ?? 'rs') == 'percent'
+            ? DiscountType.percent
+            : DiscountType.rs,
+        oldTotal: double.tryParse(m['old_total']?.toString() ?? '0') ?? 0,
+        newSubtotal:
+            double.tryParse(m['new_subtotal']?.toString() ?? '0') ?? 0,
+        newDiscount:
+            double.tryParse(m['new_discount']?.toString() ?? '0') ?? 0,
+        newDiscountType: (m['new_discount_type'] ?? 'rs') == 'percent'
+            ? DiscountType.percent
+            : DiscountType.rs,
+        newTotal: double.tryParse(m['new_total']?.toString() ?? '0') ?? 0,
+        editReason: m['edit_reason']?.toString() ?? '',
+        editedBy: m['edited_by']?.toString() ?? '',
+        editedAt: DateTime.tryParse(m['edited_at']?.toString() ?? '') ??
+            DateTime.now(),
       );
 }
 

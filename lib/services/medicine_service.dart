@@ -5,8 +5,130 @@ import '../db/db_helper.dart';
 import '../models/medicine.dart';
 import '../models/stock_movement.dart';
 
+class InventorySummary {
+  final int totalProducts;
+  final int totalUnits;
+  final int lowStockCount;
+  final double totalValue;
+
+  const InventorySummary({
+    required this.totalProducts,
+    required this.totalUnits,
+    required this.lowStockCount,
+    required this.totalValue,
+  });
+
+  static const empty = InventorySummary(
+    totalProducts: 0,
+    totalUnits: 0,
+    lowStockCount: 0,
+    totalValue: 0,
+  );
+}
+
+class MedicinePage {
+  final List<Medicine> items;
+  final int totalCount;
+  final int page;
+  final int pageSize;
+
+  const MedicinePage({
+    required this.items,
+    required this.totalCount,
+    required this.page,
+    required this.pageSize,
+  });
+
+  int get totalPages =>
+      totalCount == 0 ? 1 : ((totalCount - 1) ~/ pageSize) + 1;
+}
+
 class MedicineService {
   final _db = DBHelper.instance;
+
+  ({String sql, List<Object?> params}) _buildInventoryWhere({
+    required bool active,
+    required String query,
+  }) {
+    final trimmed = query.trim();
+    final params = <Object?>[active ? 1 : 0];
+    if (trimmed.isEmpty) {
+      return (sql: 'is_active = :p0', params: params);
+    }
+    final pattern = '%$trimmed%';
+    params.addAll([pattern, pattern, pattern, pattern]);
+    return (
+      sql: '''is_active = :p0
+         AND (name      LIKE :p1
+           OR drug_name LIKE :p2
+           OR category  LIKE :p3
+           OR barcode   LIKE :p4)''',
+      params: params,
+    );
+  }
+
+  /// Fetch a single page of active or inactive medicines using SQL LIMIT/OFFSET.
+  Future<MedicinePage> getInventoryPage({
+    required bool active,
+    String query = '',
+    int page = 1,
+    int pageSize = 50,
+  }) async {
+    final safePageSize = pageSize.clamp(1, 500);
+    final safePage = page < 1 ? 1 : page;
+    final offset = (safePage - 1) * safePageSize;
+    final where = _buildInventoryWhere(active: active, query: query);
+
+    final countRows = await _db.query(
+      'SELECT COUNT(*) AS total FROM medicines WHERE ${where.sql}',
+      where.params,
+    );
+    final totalCount = countRows.isEmpty
+        ? 0
+        : (int.tryParse(countRows.first['total']?.toString() ?? '0') ?? 0);
+
+    final rows = await _db.query(
+      '''SELECT * FROM medicines
+         WHERE ${where.sql}
+         ORDER BY name ASC, id ASC
+         LIMIT $safePageSize OFFSET $offset''',
+      where.params,
+    );
+
+    return MedicinePage(
+      items: rows.map(Medicine.fromMap).toList(),
+      totalCount: totalCount,
+      page: safePage,
+      pageSize: safePageSize,
+    );
+  }
+
+  /// Compute inventory summary totals directly in SQL without loading rows.
+  Future<InventorySummary> getInventorySummary({
+    required bool active,
+    String query = '',
+  }) async {
+    final where = _buildInventoryWhere(active: active, query: query);
+    final rows = await _db.query(
+      '''SELECT
+           COUNT(*) AS total_products,
+           COALESCE(SUM(stock), 0) AS total_units,
+           COALESCE(SUM(CASE WHEN stock <= stock_warning_limit THEN 1 ELSE 0 END), 0) AS low_stock_count,
+           COALESCE(SUM(price * stock), 0) AS total_value
+         FROM medicines
+         WHERE ${where.sql}''',
+      where.params,
+    );
+    if (rows.isEmpty) return InventorySummary.empty;
+    final row = rows.first;
+    return InventorySummary(
+      totalProducts: int.tryParse(row['total_products']?.toString() ?? '0') ?? 0,
+      totalUnits: int.tryParse(row['total_units']?.toString() ?? '0') ?? 0,
+      lowStockCount:
+          int.tryParse(row['low_stock_count']?.toString() ?? '0') ?? 0,
+      totalValue: double.tryParse(row['total_value']?.toString() ?? '0') ?? 0.0,
+    );
+  }
 
   // ── All medicines ─────────────────────────────────────────────────────────
   Future<List<Medicine>> getAll() async {
@@ -16,16 +138,22 @@ class MedicineService {
     return rows.map(Medicine.fromMap).toList();
   }
 
-  // ── Search by brand name, drug name, category, OR barcode ────────────────
-  Future<List<Medicine>> search(String q) async {
+  // ── Search active medicines by brand, drug, category, or barcode ──────────
+  Future<List<Medicine>> search(String q, {int limit = 50}) async {
+    final trimmed = q.trim();
+    if (trimmed.isEmpty) return [];
+    final safeLimit = limit.clamp(1, 500);
+    final pattern = '%$trimmed%';
     final rows = await _db.query(
       '''SELECT * FROM medicines
-         WHERE name      LIKE :p0
-            OR drug_name LIKE :p1
-            OR category  LIKE :p2
-            OR barcode   LIKE :p3
-         ORDER BY name''',
-      ['%$q%', '%$q%', '%$q%', '%$q%'],
+         WHERE is_active = 1
+           AND (name      LIKE :p0
+             OR drug_name LIKE :p1
+             OR category  LIKE :p2
+             OR barcode   LIKE :p3)
+         ORDER BY name ASC
+         LIMIT $safeLimit''',
+      [pattern, pattern, pattern, pattern],
     );
     return rows.map(Medicine.fromMap).toList();
   }

@@ -25,7 +25,10 @@ CREATE TABLE IF NOT EXISTS medicines (
   stock       INT           NOT NULL DEFAULT 0,
   expiry_date DATE,
   created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+  updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_medicines_name (name),
+  INDEX idx_medicines_category (category),
+  INDEX idx_medicines_expiry (expiry_date)
 );
 
 -- Bills (invoice header)

@@ -1,6 +1,7 @@
 // lib/services/billing_service.dart
 import '../db/db_helper.dart';
 import '../models/bill.dart';
+import 'auth_service.dart';
 import 'medicine_service.dart';
 
 class BillingService {
@@ -129,11 +130,29 @@ class BillingService {
     );
   }
 
+  static const _billWithEditSummarySelect = '''
+    SELECT b.*,
+           COALESCE(eb.edit_count, 0) AS edit_count,
+           eb.last_edited_at
+    FROM bills b
+    LEFT JOIN (
+      SELECT bill_id, COUNT(*) AS edit_count, MAX(edited_at) AS last_edited_at
+      FROM edited_bills
+      GROUP BY bill_id
+    ) eb ON eb.bill_id = b.id''';
+
   // ── Get all bills ─────────────────────────────────────────────────────────
   Future<List<Bill>> getAllBills() async {
-    final rows =
-        await _db.query('SELECT * FROM bills ORDER BY created_at DESC');
-    return rows.map(Bill.fromMap).toList();
+    try {
+      final rows = await _db.query(
+        '$_billWithEditSummarySelect ORDER BY b.created_at DESC',
+      );
+      return rows.map(Bill.fromMap).toList();
+    } catch (_) {
+      final rows =
+          await _db.query('SELECT * FROM bills ORDER BY created_at DESC');
+      return rows.map(Bill.fromMap).toList();
+    }
   }
 
   Future<String> getFullBillValue() async {
@@ -144,13 +163,43 @@ class BillingService {
 
   // ── Search bills ──────────────────────────────────────────────────────────
   Future<List<Bill>> searchBills(String q) async {
-    final rows = await _db.query(
-      '''SELECT * FROM bills
-         WHERE invoice_no LIKE :p0 OR CAST(created_at AS CHAR)=:p1
-         ORDER BY created_at DESC''',
-      ['%$q%', q],
-    );
-    return rows.map(Bill.fromMap).toList();
+    try {
+      final rows = await _db.query(
+        '''$_billWithEditSummarySelect
+           WHERE b.invoice_no LIKE :p0 OR CAST(b.created_at AS CHAR) LIKE :p1
+           ORDER BY b.created_at DESC''',
+        ['%$q%', '$q%'],
+      );
+      return rows.map(Bill.fromMap).toList();
+    } catch (_) {
+      final rows = await _db.query(
+        '''SELECT * FROM bills
+           WHERE invoice_no LIKE :p0 OR CAST(created_at AS CHAR) LIKE :p1
+           ORDER BY created_at DESC''',
+        ['%$q%', '$q%'],
+      );
+      return rows.map(Bill.fromMap).toList();
+    }
+  }
+
+  // ── Get single bill by id ─────────────────────────────────────────────────
+  Future<Bill?> getBillById(int billId) async {
+    List<Map<String, dynamic>> rows;
+    try {
+      rows = await _db.query(
+        '$_billWithEditSummarySelect WHERE b.id = :p0 LIMIT 1',
+        [billId],
+      );
+    } catch (_) {
+      rows = await _db.query(
+        'SELECT * FROM bills WHERE id = :p0 LIMIT 1',
+        [billId],
+      );
+    }
+    if (rows.isEmpty) return null;
+    final bill = Bill.fromMap(rows.first);
+    bill.items = await getBillItems(bill.id);
+    return bill;
   }
 
   // ── Get items for one bill ────────────────────────────────────────────────
@@ -195,12 +244,75 @@ class BillingService {
     return 0.0;
   }
 
-  // ── Update existing bill ──────────────────────────────────────────────────
-  Future<void> updateBill(Bill bill) async {
+  bool _itemsChanged(List<BillItem> oldItems, List<BillItem> newItems) {
+    if (oldItems.length != newItems.length) return true;
+    for (int i = 0; i < oldItems.length; i++) {
+      final a = oldItems[i];
+      final b = newItems[i];
+      if (a.id != b.id ||
+          a.medicineId != b.medicineId ||
+          a.medName != b.medName ||
+          a.quantity != b.quantity ||
+          (a.unitPrice - b.unitPrice).abs() > 0.001) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<void> _insertEditedBillItems(
+    int editedBillId,
+    String snapshotType,
+    List<BillItem> items,
+  ) async {
+    for (final item in items) {
+      await _db.execute(
+        '''INSERT INTO edited_bill_items
+             (edited_bill_id,snapshot_type,medicine_id,med_name,drug_name,
+              quantity,unit_price,line_total,mrp)
+           VALUES (:p0,:p1,:p2,:p3,:p4,:p5,:p6,:p7,:p8)''',
+        [
+          editedBillId,
+          snapshotType,
+          item.medicineId,
+          item.medName,
+          item.drugName.isEmpty ? null : item.drugName,
+          item.quantity,
+          item.unitPrice,
+          item.lineTotal,
+          item.mrp,
+        ],
+      );
+    }
+  }
+
+  // ── Update existing bill (same invoice_no) & log to edited_bills ──────────
+  Future<bool> updateBill(Bill bill, {String? editReason}) async {
+    final billRows = await _db.query(
+      'SELECT * FROM bills WHERE id = :p0 LIMIT 1',
+      [bill.id],
+    );
+    if (billRows.isEmpty) {
+      throw StateError('Bill #${bill.id} not found.');
+    }
+
+    final oldBill = Bill.fromMap(billRows.first);
     final oldItems = await getBillItems(bill.id);
+
+    final trimmedReason = editReason?.trim() ?? '';
+    final discountChanged =
+        (oldBill.discount - bill.discount).abs() > 0.001 ||
+            oldBill.discountType != bill.discountType;
+    final itemsChanged = _itemsChanged(oldItems, bill.items);
+
+    if (!discountChanged && !itemsChanged && trimmedReason.isEmpty) {
+      return false;
+    }
+
     final newItemById = {
-      for (final n in bill.items) n.id: n
-    }; // ← keyed by row id, not medicineId
+      for (final n in bill.items)
+        if (n.id > 0) n.id: n,
+    };
 
     for (final old in oldItems) {
       if (old.medicineId == null) continue; // custom items never touch stock
@@ -215,9 +327,62 @@ class BillingService {
       }
     }
 
+    // Handle any newly added items (if supported by future editors)
+    final oldIds = {for (final o in oldItems) o.id};
+    for (final item in bill.items) {
+      if (item.medicineId != null && (item.id <= 0 || !oldIds.contains(item.id))) {
+        await _med.reduceStock(item.medicineId!, item.quantity);
+      }
+    }
+
     final subtotal =
         bill.items.fold(0.0, (s, i) => s + i.unitPrice * i.quantity);
-    final total = subtotal - bill.discount;
+    final discountAmount = bill.discountType == DiscountType.percent
+        ? (subtotal * bill.discount / 100).clamp(0, subtotal)
+        : bill.discount.clamp(0, subtotal);
+    final total =
+        (subtotal - discountAmount).clamp(0, double.infinity).toDouble();
+    final oldDiscountStr =
+        oldBill.discountType == DiscountType.percent ? 'percent' : 'rs';
+    final newDiscountStr =
+        bill.discountType == DiscountType.percent ? 'percent' : 'rs';
+
+    final editSeqRows = await _db.query(
+      'SELECT COALESCE(MAX(edit_number), 0) AS max_edit FROM edited_bills WHERE bill_id = :p0',
+      [bill.id],
+    );
+    final nextEditNo = (int.tryParse(
+                editSeqRows.first['max_edit']?.toString() ?? '0') ??
+            0) +
+        1;
+
+    final editRes = await _db.execute(
+      '''INSERT INTO edited_bills
+           (bill_id,invoice_no,edit_number,
+            old_subtotal,old_discount,old_discount_type,old_total,
+            new_subtotal,new_discount,new_discount_type,new_total,
+            edit_reason,edited_by)
+         VALUES (:p0,:p1,:p2,:p3,:p4,:p5,:p6,:p7,:p8,:p9,:p10,:p11,:p12)''',
+      [
+        bill.id,
+        oldBill.invoiceNo,
+        nextEditNo,
+        oldBill.subtotal,
+        oldBill.discount,
+        oldDiscountStr,
+        oldBill.total,
+        subtotal,
+        bill.discount,
+        newDiscountStr,
+        total,
+        trimmedReason.isEmpty ? null : trimmedReason,
+        AuthService.currentUser,
+      ],
+    );
+    final editedBillId = editRes.lastInsertID.toInt();
+
+    await _insertEditedBillItems(editedBillId, 'before', oldItems);
+    await _insertEditedBillItems(editedBillId, 'after', bill.items);
 
     await _db.execute('DELETE FROM bill_items WHERE bill_id=:p0', [bill.id]);
 
@@ -240,9 +405,86 @@ class BillingService {
     }
 
     await _db.execute(
-      'UPDATE bills SET subtotal=:p0,discount=:p1,total=:p2 WHERE id=:p3',
-      [subtotal, bill.discount, total, bill.id],
+      '''UPDATE bills
+         SET subtotal=:p0, discount=:p1, discount_type=:p2, total=:p3
+         WHERE id=:p4''',
+      [subtotal, bill.discount, newDiscountStr, total, bill.id],
     );
+    return true;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // EDITED BILLS (audit history)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  Future<void> _loadEditedBillItems(List<EditedBill> edits) async {
+    if (edits.isEmpty) return;
+    final ids = edits.map((e) => e.id).toList();
+    final placeholders = List.generate(ids.length, (i) => ':p$i').join(',');
+    final itemRows = await _db.query(
+      'SELECT * FROM edited_bill_items WHERE edited_bill_id IN ($placeholders) ORDER BY id ASC',
+      ids,
+    );
+
+    final beforeByEdit = <int, List<EditedBillItem>>{};
+    final afterByEdit = <int, List<EditedBillItem>>{};
+    for (final row in itemRows) {
+      final item = EditedBillItem.fromMap(row);
+      if (item.snapshotType == 'after') {
+        afterByEdit.putIfAbsent(item.editedBillId, () => []).add(item);
+      } else {
+        beforeByEdit.putIfAbsent(item.editedBillId, () => []).add(item);
+      }
+    }
+
+    for (final edit in edits) {
+      edit.beforeItems = beforeByEdit[edit.id] ?? [];
+      edit.afterItems = afterByEdit[edit.id] ?? [];
+    }
+  }
+
+  /// Returns all edited bill log entries (newest first), optionally filtered.
+  Future<List<EditedBill>> getEditedBills({String query = ''}) async {
+    final q = query.trim();
+    final rows = q.isEmpty
+        ? await _db.query(
+            'SELECT * FROM edited_bills ORDER BY edited_at DESC, id DESC',
+          )
+        : await _db.query(
+            '''SELECT * FROM edited_bills
+               WHERE invoice_no LIKE :p0
+                  OR COALESCE(edited_by, '') LIKE :p1
+                  OR COALESCE(edit_reason, '') LIKE :p2
+                  OR CAST(edited_at AS CHAR) LIKE :p3
+               ORDER BY edited_at DESC, id DESC''',
+            ['%$q%', '%$q%', '%$q%', '$q%'],
+          );
+
+    final edits = rows.map(EditedBill.fromMap).toList();
+    await _loadEditedBillItems(edits);
+    return edits;
+  }
+
+  /// Returns the edit log entries for one specific bill (latest edit first).
+  Future<List<EditedBill>> getEditHistoryForBill(int billId) async {
+    final rows = await _db.query(
+      'SELECT * FROM edited_bills WHERE bill_id = :p0 ORDER BY edit_number DESC, id DESC',
+      [billId],
+    );
+    final edits = rows.map(EditedBill.fromMap).toList();
+    await _loadEditedBillItems(edits);
+    return edits;
+  }
+
+  /// Lightweight count of edit log entries for tab badge display.
+  Future<int> getEditedBillCount() async {
+    try {
+      final rows = await _db.query('SELECT COUNT(*) AS cnt FROM edited_bills');
+      if (rows.isEmpty) return 0;
+      return int.tryParse(rows.first['cnt']?.toString() ?? '0') ?? 0;
+    } catch (_) {
+      return 0;
+    }
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
